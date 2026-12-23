@@ -6,6 +6,6 @@ edition = "2024"
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
-ollama-rs = { version = "0.3.7", features = ["stream", "tokio", "tokio-stream"] }
+ollama-rs = { version = "0.3.7", features = ["macros", "stream", "tokio", "tokio-stream"] }
 tokio = { version = "1.55.0", features = ["rt-multi-thread", "net", "time", "macros"] }
 tokio-stream = "0.1.19"

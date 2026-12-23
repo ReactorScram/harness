@@ -774,6 +774,7 @@ checksum = "c48d27d57d199f328c3c0a3c6c69aaec327d1b8437eabfa82e9262ab2276d3a9"
 dependencies = [
  "async-stream",
  "log",
+ "ollama-rs-macros",
  "reqwest",
  "schemars",
  "serde",
@@ -783,6 +784,17 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "url",
+]
+
+[[package]]
+name = "ollama-rs-macros"
+version = "0.3.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c871e178153e42a8fb8d25ad3f9d34cd63e33bfb34cf6e69b1c6438c7c57d29"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]

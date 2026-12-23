@@ -1,25 +1,77 @@
-use anyhow::Result;
+use anyhow::{Context as _, Result};
 use clap::Parser;
 use ollama_rs::Ollama;
 use ollama_rs::generation::{
-    completion::request::GenerationRequest,
+    chat::{
+        ChatMessage, ChatMessageResponse, ChatMessageResponseStream, request::ChatMessageRequest,
+    },
     parameters::{KeepAlive, ThinkType, TimeUnit},
 };
+use std::io::BufRead as _;
+use std::sync::{Arc, Mutex};
 use tokio::{
-    io::{self, AsyncWriteExt},
-    time::Instant,
+    io::{self, AsyncWriteExt as _},
+    sync::mpsc,
 };
 use tokio_stream::StreamExt;
 
 #[derive(Parser)]
 #[command(name = "harness", about = "Ask LLMs about stuff")]
-struct Cli {
-    prompt: String,
+struct Cli {}
+
+struct App {
+    history: Arc<Mutex<Vec<ChatMessage>>>,
+    response_stream: Option<ChatMessageResponseStream>,
+    stdout: io::Stdout,
+}
+
+impl App {
+    async fn write(&mut self, b: &[u8]) -> Result<()> {
+        self.stdout.write_all(b).await?;
+        self.stdout.flush().await?;
+
+        Ok(())
+    }
+
+    async fn handle_response(&mut self, resp: ChatMessageResponse) -> Result<()> {
+        if resp.done_reason.is_some() {
+            self.response_stream = None;
+            self.write(b"\n").await?;
+        } else {
+            let msg = resp.message;
+            if let Some(thought) = msg.thinking {
+                self.write(thought.as_bytes()).await?;
+            } else {
+                self.write(msg.content.as_bytes()).await?;
+            }
+            if !msg.tool_calls.is_empty() {
+                dbg!(msg.tool_calls);
+            }
+        }
+
+        Ok(())
+    }
+}
+
+fn pump_stdin(tx: mpsc::Sender<String>) -> Result<()> {
+    let mut stdin = std::io::BufReader::new(std::io::stdin());
+
+    loop {
+        let mut line = String::default();
+        stdin.read_line(&mut line)?;
+        tx.blocking_send(line)?;
+    }
+}
+
+/// Returns a secret test string that proves that the LLM can call tools
+#[ollama_rs::function]
+async fn get_secret() -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    Ok("tray petal smirk rank".to_string())
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let _cli = Cli::parse();
 
     let ollama = Ollama::builder()
         .host("http://192.168.1.21")
@@ -28,40 +80,60 @@ async fn main() -> Result<()> {
 
     let model = "qwen4:35b-a3b".to_string();
 
-    let req = GenerationRequest::new(model, cli.prompt)
-        .keep_alive(KeepAlive::Until {
-            time: 12,
-            unit: TimeUnit::Hours,
-        })
-        .think(ThinkType::Low);
-    let mut stream = ollama.generate_stream(req).await.unwrap();
+    let mut app = App {
+        history: Default::default(),
+        response_stream: None,
+        stdout: io::stdout(),
+    };
+    {
+        let mut history = app.history.lock().unwrap();
+        history.push(ChatMessage::system("You are a helpful assistant using the qwen4 model. qwen4 is past your own learning cutoff. The date is December 2026. The user is building a harness in Rust with ollama_rs to learn about LLMs. You are helping her bootstrap the harness. Right now we're trying to add tools.".to_string()));
+    }
 
-    let start_time = Instant::now();
-    let mut thought_any_yet = false;
-    let mut responded_yet = false;
+    let (tx, mut rx) = mpsc::channel(1);
+    let _stdin_thread = std::thread::spawn(move || pump_stdin(tx));
 
-    let mut stdout = io::stdout();
-    while let Some(res) = stream.next().await {
-        let responses = res.unwrap();
-        for resp in responses {
-            if !thought_any_yet && resp.thinking.is_some() {
-                thought_any_yet = true;
-                let ttft = start_time.elapsed();
-                dbg!(ttft);
-            }
-            if !responded_yet && !resp.response.is_empty() {
-                responded_yet = true;
-                let ttfb = start_time.elapsed();
-                dbg!(ttfb);
-            }
+    loop {
+        if let Some(stream) = &mut app.response_stream {
+            // Waiting on assistant
+            tokio::select!(
+                resp = stream.next() => {
+                    let Some(resp) = resp else {
+                        app.response_stream = None;
+                        app.write(b"\n").await?;
+                        continue;
+                    };
+                    let resp = resp?;
 
-            if let Some(thought) = &resp.thinking {
-                stdout.write_all(thought.as_bytes()).await?;
-                stdout.flush().await?;
-            } else {
-                stdout.write_all(resp.response.as_bytes()).await?;
-                stdout.flush().await?;
-            }
+                    app.handle_response(resp).await?;
+                }
+                _ = tokio::signal::ctrl_c() => {
+                    eprintln!("Canceled generation");
+                    app.response_stream = None;
+                }
+            )
+        } else {
+            // Waiting on user
+            dbg!(app.history.lock().unwrap().len());
+            app.write(b"> ").await?;
+
+            tokio::select!(
+                line = rx.recv() => {
+                    let line = line.context("stdin ran dry somehow")?;
+
+                    let req = ChatMessageRequest::new(model.clone(), vec![ChatMessage::user(line)])
+                    .keep_alive(KeepAlive::Until {
+                        time: 12,
+                        unit: TimeUnit::Hours,
+                    })
+                    .think(ThinkType::Low).add_tool(get_secret);
+
+                    let stream = ollama.send_chat_messages_with_history_stream(Arc::clone(&app.history), req).await?;
+
+                    app.response_stream = Some(stream);
+                }
+                _ = tokio::signal::ctrl_c() => break,
+            )
         }
     }
 
