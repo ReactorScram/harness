@@ -2,6 +2,7 @@
 
 set -euo pipefail
 
+shellcheck scripts/*bash
 cargo fmt
 cargo clippy --all-targets
 cargo test
