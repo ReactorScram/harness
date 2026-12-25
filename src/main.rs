@@ -66,6 +66,7 @@ fn pump_stdin(tx: mpsc::Sender<String>) -> Result<()> {
 /// Returns a secret test string that proves that the LLM can call tools
 #[ollama_rs::function]
 async fn get_secret() -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
+    eprintln!("called get_secret");
     Ok("tray petal smirk rank".to_string())
 }
 
