@@ -11,14 +11,16 @@ use ollama_rs::generation::{
 };
 use std::io::BufRead as _;
 use std::ops::ControlFlow;
-use strict_path::StrictPath;
 use tokio::{
     io::{self, AsyncWriteExt as _},
     sync::mpsc,
+    time::Instant,
 };
 use tokio_stream::StreamExt;
 
-const MODEL: &str = "qwen4:35b-a3b";
+mod tools;
+
+const MODEL: &str = "qwen4-16k";
 
 #[derive(Parser)]
 #[command(name = "harness", about = "Ask LLMs about stuff")]
@@ -31,47 +33,6 @@ struct StateMachine {
 }
 
 impl StateMachine {}
-
-/// Returns a secret test string that proves that the LLM can call tools
-#[ollama_rs::function]
-async fn get_secret() -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    Ok("tray petal smirk rank".to_string())
-}
-
-/// Lists the files in a directory
-#[ollama_rs::function]
-async fn ls(path: Option<String>) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let path = path.unwrap_or_else(|| ".".to_string());
-    let path: StrictPath = StrictPath::with_boundary(".")?.strict_join(&path)?;
-
-    let dir = path.strict_read_dir()?;
-    let mut output = String::new();
-
-    // FIXME: Limit result count
-    for path in dir {
-        let path = path?;
-        let name = path.strictpath_file_name();
-        let Some(name) = name else {
-            continue;
-        };
-
-        let name = name
-            .to_str()
-            .ok_or_else(|| anyhow!("Path isn't valid UTF-8"))?;
-        output.push_str(&format!("{name}\n"));
-    }
-    Ok(output)
-}
-
-/// Reads a whole file if it's valid UTF-8
-#[ollama_rs::function]
-async fn read(path: Option<String>) -> Result<String, Box<dyn std::error::Error + Send + Sync>> {
-    let path = path.unwrap_or_else(|| ".".to_string());
-    let path: StrictPath = StrictPath::with_boundary(".")?.strict_join(&path)?;
-
-    let s = path.read_to_string()?;
-    Ok(s)
-}
 
 struct ResponseStream {
     /// Partial response content
@@ -139,15 +100,16 @@ impl App {
                 time: 12,
                 unit: TimeUnit::Hours,
             })
-            .think(ThinkType::Low)
-            .add_tool(get_secret)
-            .add_tool(ls)
-            .add_tool(read);
+            .think(ThinkType::False)
+            .add_tool(tools::get_secret)
+            .add_tool(tools::ls)
+            .add_tool(tools::read);
 
         // FIXME: The await here is slow.
         eprintln!("send_chat_messages_stream...");
+        let start_time = Instant::now();
         let stream = self.ollama.send_chat_messages_stream(req).await?;
-        eprintln!("send_chat_messages_stream.");
+        eprintln!("send_chat_messages_stream. {:?}", start_time.elapsed());
         let stream = ResponseStream {
             content: Default::default(),
             stream,
@@ -172,43 +134,10 @@ impl App {
         Ok(())
     }
 
-    async fn handle_tool_call(&mut self, call: &ToolCall) -> Result<ChatMessage> {
-        let id = call.id.as_ref().context("Missing tool call ID")?;
-        let name = call.function.name.as_str();
-        let args = call.function.arguments.clone();
-
-        eprintln!();
-        eprintln!("Tool call: {name} {args}");
-
-        let result = match name {
-            "get_secret" => {
-                let args = serde_json::from_value(args)?;
-                get_secret.call(args).await
-            }
-            "ls" => {
-                let args = serde_json::from_value(args)?;
-                ls.call(args).await
-            }
-            "read" => {
-                let args = serde_json::from_value(args)?;
-                read.call(args).await
-            }
-            _ => Err(anyhow!("invalid tool name").into()),
-        };
-        let s = match result {
-            Ok(s) => s,
-            Err(e) => e.to_string(),
-        };
-        let msg = ChatMessage::tool(s)
-            .with_tool_call_id(id)
-            .with_tool_name(name);
-        Ok(msg)
-    }
-
     async fn handle_tool_calls(&mut self, tool_calls: &[ToolCall]) -> Result<Vec<ChatMessage>> {
         let mut tool_results = Vec::with_capacity(tool_calls.len());
         for call in tool_calls {
-            let result = self.handle_tool_call(call).await?;
+            let result = tools::handle_call(call).await?;
             tool_results.push(result);
         }
         Ok(tool_results)
@@ -219,7 +148,7 @@ impl App {
             bail!("Logic error: got a ChatMessageResponse outside of a response stream");
         };
         let mut msg = resp.message;
-        let content_was_empty = msg.content.is_empty();
+        let content_was_empty = stream.content.is_empty();
         stream.content.push_str(&msg.content);
         if let Some(thinking) = msg.thinking.as_ref() {
             stream.thinking.push_str(thinking);
@@ -231,7 +160,7 @@ impl App {
         }
         if !msg.content.is_empty() {
             if content_was_empty {
-                self.write("<< end of thinking >>".to_string());
+                self.write("".to_string());
             }
             self.write(msg.content.clone());
         }
