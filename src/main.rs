@@ -1,4 +1,4 @@
-use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use clap::Parser;
 use ollama_rs::Ollama;
 use ollama_rs::generation::tools::ToolCall;
@@ -7,7 +7,6 @@ use ollama_rs::generation::{
         ChatMessage, ChatMessageResponse, ChatMessageResponseStream, request::ChatMessageRequest,
     },
     parameters::{KeepAlive, ThinkType, TimeUnit},
-    tools::Tool,
 };
 use std::io::BufRead as _;
 use std::ops::ControlFlow;
@@ -108,7 +107,13 @@ impl App {
         // FIXME: The await here is slow.
         eprintln!("send_chat_messages_stream...");
         let start_time = Instant::now();
-        let stream = self.ollama.send_chat_messages_stream(req).await?;
+        let stream = tokio::select!(
+            x = self.ollama.send_chat_messages_stream(req) => x,
+            _ = self.sig_rx.recv() => {
+                self.write("User cancelled generation\n".to_string());
+                return Ok(());
+            }
+        )?;
         eprintln!("send_chat_messages_stream. {:?}", start_time.elapsed());
         let stream = ResponseStream {
             content: Default::default(),
@@ -188,8 +193,8 @@ impl App {
                     self.handle_response(resp).await?;
                 }
                 _ = self.sig_rx.recv() => {
-                    self.write("".to_string());
                     self.cancel_generation();
+                    self.write("\n".to_string());
                 }
             )
         } else {
