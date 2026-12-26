@@ -18,10 +18,6 @@ mod tools;
 
 const MODEL: &str = "qwen4-16k";
 
-#[derive(Parser)]
-#[command(name = "harness", about = "Ask LLMs about stuff")]
-struct Cli {}
-
 /// Sans-I/O state machine for the harness
 #[derive(Default)]
 struct StateMachine {
@@ -64,6 +60,17 @@ impl PartialResponse {
             tool_call_id: None,
         })
     }
+
+    /// Append a message chunk to a partial response
+    ///
+    /// consumes the tool calls
+    fn push(&mut self, msg: &mut ChatMessage) {
+        self.content.push_str(&msg.content);
+        if let Some(thinking) = msg.thinking.as_ref() {
+            self.thinking.push_str(thinking);
+        }
+        self.tool_calls.append(&mut msg.tool_calls);
+    }
 }
 
 /// I/O shell for the harness
@@ -89,6 +96,7 @@ impl App {
                 unit: TimeUnit::Hours,
             })
             .think(ThinkType::False)
+            .add_tool(tools::fetch)
             .add_tool(tools::get_secret)
             .add_tool(tools::ls)
             .add_tool(tools::read);
@@ -137,11 +145,7 @@ impl App {
         };
         let mut msg = resp.message;
         let content_was_empty = partial.content.is_empty();
-        partial.content.push_str(&msg.content);
-        if let Some(thinking) = msg.thinking.as_ref() {
-            partial.thinking.push_str(thinking);
-        }
-        partial.tool_calls.append(&mut msg.tool_calls);
+        partial.push(&mut msg);
 
         if let Some(thought) = msg.thinking {
             self.write(thought);
@@ -173,6 +177,9 @@ impl App {
     }
 
     async fn step(&mut self) -> Result<ControlFlow<(), ()>> {
+        if self.ollama.is_idle() {
+            self.write("\n> ".to_string());
+        }
         self.pump_stdout().await?;
 
         tokio::select!(
@@ -196,7 +203,6 @@ impl App {
                     return Ok(ControlFlow::Break(()));
                 }
                 self.cancel_generation();
-                self.write("\n> ".to_string());
             }
         );
         Ok(ControlFlow::Continue(()))
@@ -244,9 +250,16 @@ fn pump_stdin(tx: mpsc::Sender<String>) -> Result<()> {
     }
 }
 
+#[derive(Parser)]
+#[command(name = "harness", about = "Ask LLMs about stuff")]
+struct Cli {
+    /// An initial prompt to send before interactive input
+    prompt: Option<String>,
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    let _cli = Cli::parse();
+    let cli = Cli::parse();
 
     let ollama = Ollama::builder()
         .host("http://192.168.1.21")
@@ -278,7 +291,10 @@ async fn main() -> Result<()> {
         sig_rx,
         stdout: io::stdout(),
     };
-    app.write("\n> ".to_string());
+
+    if let Some(prompt) = cli.prompt {
+        app.handle_stdin(prompt)?;
+    }
 
     while let ControlFlow::Continue(_) = app.step().await? {}
 

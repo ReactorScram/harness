@@ -6,12 +6,51 @@ use ollama_rs::generation::{
     tools::{Tool, ToolCall},
 };
 use std::error::Error;
+use std::time::Duration;
 use strict_path::StrictPath;
 
 /// Returns a secret test string that proves that the LLM can call tools
 #[ollama_rs::function]
 pub(crate) async fn get_secret() -> Result<String, Box<dyn Error + Send + Sync>> {
     Ok("tray petal smirk rank".to_string())
+}
+
+fn host_allowed(host: &str) -> bool {
+    matches!(
+        host,
+        "docs.rs" | "crates.io" | "rust-lang.org" | "wikipedia.org" | "en.wikipedia.org"
+    )
+}
+
+/// Web fetch for Plan mode
+#[ollama_rs::function]
+pub(crate) async fn fetch(url: String) -> Result<String, Box<dyn Error + Send + Sync>> {
+    let parsed = reqwest::Url::parse(&url)?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| anyhow!("url has not host"))?;
+
+    if !host_allowed(host) {
+        Err(anyhow!("Host {host} is not allowed"))?;
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .redirect(reqwest::redirect::Policy::limited(5))
+        .user_agent(format!(
+            "ReactorScram_harness/{} (+https://github.com/ReactorScram/harness)",
+            env!("CARGO_PKG_VERSION")
+        ))
+        .build()?;
+
+    let resp = client.get(parsed).send().await?;
+
+    let s = resp.text().await?;
+    if s.len() > 20_000 {
+        Err(anyhow!("Response is too big"))?;
+    }
+
+    Ok(s)
 }
 
 fn ls_inner(path: Option<String>) -> Result<String, Box<dyn Error + Send + Sync>> {
@@ -58,6 +97,11 @@ async fn dispatch_tool(
     args: serde_json::Value,
 ) -> Result<String, Box<dyn Error + Send + Sync>> {
     match name {
+        // FIXME: Ideally Fetch will be part of "Plan" mode and local file reads will be part of "Build" mode and they won't be allowed to inter-mingle. For testing it's fine.
+        "fetch" => {
+            let args = serde_json::from_value(args)?;
+            fetch.call(args).await
+        }
         "get_secret" => {
             let args = serde_json::from_value(args)?;
             get_secret.call(args).await

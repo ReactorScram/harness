@@ -14,6 +14,32 @@ enum State {
     Responding(ChatMessageResponseStream),
 }
 
+impl State {
+    async fn event(&mut self) -> Result<Option<Result<ChatMessageResponse, OllamaError>>> {
+        match self {
+            State::Idle => std::future::pending().await,
+            State::Requesting(rx) => {
+                let x = rx.await??;
+                *self = State::Responding(x);
+                // dumb little hack
+                match self {
+                    State::Responding(stream) => Ok(stream.next().await),
+                    _ => bail!(
+                        "error_561529614, impossible, set state to Responding but then it wasn't Responding"
+                    ),
+                }
+            }
+            State::Responding(stream) => {
+                let chunk = stream.next().await;
+                if chunk.is_none() {
+                    *self = State::Idle;
+                }
+                Ok(chunk)
+            }
+        }
+    }
+}
+
 pub(crate) struct Api {
     ollama: Ollama,
     state: State,
@@ -62,26 +88,26 @@ impl Api {
     pub(crate) async fn event(
         &mut self,
     ) -> Result<Option<Result<ChatMessageResponse, OllamaError>>> {
-        match &mut self.state {
-            State::Idle => std::future::pending().await,
-            State::Requesting(rx) => {
-                let x = rx.await??;
-                self.state = State::Responding(x);
-                // dumb little hack
-                match &mut self.state {
-                    State::Responding(stream) => Ok(stream.next().await),
-                    _ => bail!(
-                        "error_561529614, impossible, set state to Responding but then it wasn't Responding"
-                    ),
-                }
-            }
-            State::Responding(stream) => {
-                let chunk = stream.next().await;
-                if chunk.is_none() {
-                    self.state = State::Idle;
-                }
-                Ok(chunk)
-            }
-        }
+        self.state.event().await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn event() {
+        let (tx, rx) = oneshot::channel();
+        let mut state = State::Requesting(rx);
+        let _ = tx.send(Err(OllamaError::Other(":V".to_string())));
+        let actual = state.event().await;
+        assert!(actual.is_err());
+
+        let (tx, rx) = oneshot::channel();
+        let mut state = State::Requesting(rx);
+        drop(tx);
+        let actual = state.event().await;
+        assert!(actual.is_err());
     }
 }
