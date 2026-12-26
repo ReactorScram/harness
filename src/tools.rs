@@ -79,9 +79,6 @@ pub(crate) async fn handle_call(call: &ToolCall) -> Result<ChatMessage> {
     let name = call.function.name.as_str();
     let args = call.function.arguments.clone();
 
-    eprintln!();
-    eprintln!("Tool call: {name} {args}");
-
     let result = dispatch_tool(name, args).await;
     let s = match result {
         Ok(s) => s,

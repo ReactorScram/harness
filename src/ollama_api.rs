@@ -1,6 +1,6 @@
 //! Handles I/O and cancellation for calls to the Ollama API
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use ollama_rs::generation::chat::{
     ChatMessageResponse, ChatMessageResponseStream, request::ChatMessageRequest,
 };
@@ -14,20 +14,21 @@ enum State {
     Responding(ChatMessageResponseStream),
 }
 
-enum Event {
-    /// FIXME: This way the business logic can handle history and partial responses entirely
-    Chunk(Option<Result<ChatMessageResponse, OllamaError>>),
-    Responding,
-}
-
-struct Api {
+pub(crate) struct Api {
     ollama: Ollama,
     state: State,
 }
 
 impl Api {
+    pub(crate) fn new(ollama: Ollama) -> Self {
+        Self {
+            ollama,
+            state: State::Idle,
+        }
+    }
+
     /// Cancels any ongoing I/O and returns to Idle state.
-    fn cancel(&mut self) {
+    pub(crate) fn cancel(&mut self) {
         match self.state {
             State::Idle => {}
             State::Requesting(_) => {
@@ -39,10 +40,13 @@ impl Api {
         }
     }
 
+    pub(crate) fn is_idle(&self) -> bool {
+        matches!(self.state, State::Idle)
+    }
+
     /// Starts a request if possible
-    fn request(&mut self, req: ChatMessageRequest) -> Result<()> {
-        ensure!(matches!(self.state, State::Idle));
-        // FIXME: Start request but do a `tokio::spawn` with a cloned Ollama instance so we don't await
+    pub(crate) fn request(&mut self, req: ChatMessageRequest) -> Result<()> {
+        ensure!(self.is_idle());
 
         let (tx, rx) = oneshot::channel();
         let ollama = self.ollama.clone();
@@ -55,17 +59,28 @@ impl Api {
     }
 
     /// Waits for any event - HTTP status, response chunk, error, etc.
-    async fn event(&mut self) -> Result<Event> {
+    pub(crate) async fn event(
+        &mut self,
+    ) -> Result<Option<Result<ChatMessageResponse, OllamaError>>> {
         match &mut self.state {
             State::Idle => std::future::pending().await,
             State::Requesting(rx) => {
                 let x = rx.await??;
                 self.state = State::Responding(x);
-                Ok(Event::Responding)
+                // dumb little hack
+                match &mut self.state {
+                    State::Responding(stream) => Ok(stream.next().await),
+                    _ => bail!(
+                        "error_561529614, impossible, set state to Responding but then it wasn't Responding"
+                    ),
+                }
             }
             State::Responding(stream) => {
-                let resp = stream.next().await;
-                Ok(Event::Chunk(resp))
+                let chunk = stream.next().await;
+                if chunk.is_none() {
+                    self.state = State::Idle;
+                }
+                Ok(chunk)
             }
         }
     }

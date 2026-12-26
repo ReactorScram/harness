@@ -1,11 +1,9 @@
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, bail};
 use clap::Parser;
 use ollama_rs::Ollama;
 use ollama_rs::generation::tools::ToolCall;
 use ollama_rs::generation::{
-    chat::{
-        ChatMessage, ChatMessageResponse, ChatMessageResponseStream, request::ChatMessageRequest,
-    },
+    chat::{ChatMessage, ChatMessageResponse, request::ChatMessageRequest},
     parameters::{KeepAlive, ThinkType, TimeUnit},
 };
 use std::io::BufRead as _;
@@ -13,9 +11,7 @@ use std::ops::ControlFlow;
 use tokio::{
     io::{self, AsyncWriteExt as _},
     sync::mpsc,
-    time::Instant,
 };
-use tokio_stream::StreamExt;
 
 mod ollama_api;
 mod tools;
@@ -34,26 +30,16 @@ struct StateMachine {
 
 impl StateMachine {}
 
-struct ResponseStream {
-    /// Partial response content
+struct PartialResponse {
     content: String,
-
-    /// I/O
-    stream: ChatMessageResponseStream,
-
-    /// Partial thinking
     thinking: String,
-
-    /// List of tool calls
     tool_calls: Vec<ToolCall>,
 }
 
-impl ResponseStream {
-    /// Closes out this possibly-partial response into a ChatMessage that you can save to history and run tool calls from
+impl PartialResponse {
     fn close(self) -> Option<ChatMessage> {
         let Self {
             content,
-            stream: _,
             thinking,
             tool_calls,
         } = self;
@@ -83,8 +69,8 @@ impl ResponseStream {
 /// I/O shell for the harness
 struct App {
     history: Vec<ChatMessage>,
-    ollama: Ollama,
-    response_stream: Option<ResponseStream>,
+    ollama: ollama_api::Api,
+    partial_resp: Option<PartialResponse>,
     rx: mpsc::Receiver<String>,
     sig_rx: mpsc::Receiver<()>,
     state: StateMachine,
@@ -92,8 +78,10 @@ struct App {
 }
 
 impl App {
-    async fn start_generating(&mut self) -> Result<()> {
-        ensure!(self.response_stream.is_none());
+    fn start_generating(&mut self) -> Result<()> {
+        if self.partial_resp.is_some() {
+            return Ok(());
+        }
 
         let req = ChatMessageRequest::new(MODEL.to_string(), self.history.clone())
             .keep_alive(KeepAlive::Until {
@@ -105,25 +93,14 @@ impl App {
             .add_tool(tools::ls)
             .add_tool(tools::read);
 
-        // FIXME: The await here is slow.
-        eprintln!("send_chat_messages_stream...");
-        let start_time = Instant::now();
-        let stream = tokio::select!(
-            x = self.ollama.send_chat_messages_stream(req) => x,
-            _ = self.sig_rx.recv() => {
-                self.write("User cancelled generation\n".to_string());
-                return Ok(());
-            }
-        )?;
-        eprintln!("send_chat_messages_stream. {:?}", start_time.elapsed());
-        let stream = ResponseStream {
+        self.ollama.request(req)?;
+        let pr = PartialResponse {
             content: Default::default(),
-            stream,
             thinking: Default::default(),
             tool_calls: Default::default(),
         };
 
-        self.response_stream = Some(stream);
+        self.partial_resp = Some(pr);
         Ok(())
     }
 
@@ -143,6 +120,11 @@ impl App {
     async fn handle_tool_calls(&mut self, tool_calls: &[ToolCall]) -> Result<Vec<ChatMessage>> {
         let mut tool_results = Vec::with_capacity(tool_calls.len());
         for call in tool_calls {
+            self.write(format!(
+                "Tool call: {} {}\n",
+                call.function.name.as_str(),
+                call.function.arguments
+            ));
             let result = tools::handle_call(call).await?;
             tool_results.push(result);
         }
@@ -150,16 +132,16 @@ impl App {
     }
 
     async fn handle_response(&mut self, resp: ChatMessageResponse) -> Result<()> {
-        let Some(stream) = self.response_stream.as_mut() else {
-            bail!("Logic error: got a ChatMessageResponse outside of a response stream");
+        let Some(partial) = self.partial_resp.as_mut() else {
+            bail!("Logic error: got a ChatMessageResponse outside of a response");
         };
         let mut msg = resp.message;
-        let content_was_empty = stream.content.is_empty();
-        stream.content.push_str(&msg.content);
+        let content_was_empty = partial.content.is_empty();
+        partial.content.push_str(&msg.content);
         if let Some(thinking) = msg.thinking.as_ref() {
-            stream.thinking.push_str(thinking);
+            partial.thinking.push_str(thinking);
         }
-        stream.tool_calls.append(&mut msg.tool_calls);
+        partial.tool_calls.append(&mut msg.tool_calls);
 
         if let Some(thought) = msg.thinking {
             self.write(thought);
@@ -172,60 +154,60 @@ impl App {
         }
 
         if resp.done_reason.is_some() {
-            self.assistant_stream_finished().await?;
             self.write("\n".to_string());
         }
 
         Ok(())
     }
 
+    fn handle_stdin(&mut self, line: String) -> Result<()> {
+        if self.partial_resp.is_some() {
+            return Ok(());
+        }
+        if line.trim_end().is_empty() {
+            return Ok(());
+        }
+        self.history.push(ChatMessage::user(line));
+        self.start_generating()?;
+        Ok(())
+    }
+
     async fn step(&mut self) -> Result<ControlFlow<(), ()>> {
         self.pump_stdout().await?;
 
-        if let Some(stream) = &mut self.response_stream {
-            // Waiting on assistant
-            tokio::select!(
-                resp = stream.stream.next() => {
-                    let Some(resp) = resp else {
-                        bail!("Logic error_366920745, assistant stream ran dry");
-                    };
-                    let resp = resp?;
+        tokio::select!(
+            line = self.rx.recv() => {
+                let line = line.context("stdin ran dry somehow")?;
+                self.handle_stdin(line)?;
+            },
+            ev = self.ollama.event() => {
+                let ev = ev?;
+                let Some(chunk) = ev else {
+                    self.assistant_stream_finished().await?;
+                    self.pump_stdout().await?;
+                    return Ok(ControlFlow::Continue(()));
+                };
+                let chunk = chunk?;
 
-                    self.handle_response(resp).await?;
+                self.handle_response(chunk).await?;
+            },
+            _ = self.sig_rx.recv() => {
+                if self.ollama.is_idle() {
+                    return Ok(ControlFlow::Break(()));
                 }
-                _ = self.sig_rx.recv() => {
-                    self.cancel_generation();
-                    self.write("\n".to_string());
-                }
-            )
-        } else {
-            // Waiting on user
-            // dbg!(&self.history);
-            self.write("> ".to_string());
-            self.pump_stdout().await?;
-
-            tokio::select!(
-                line = self.rx.recv() => {
-                    let line = line.context("stdin ran dry somehow")?;
-                    if line.trim_end().is_empty() {
-                        return Ok(ControlFlow::Continue(()));
-                    }
-
-                    self.history.push(ChatMessage::user(line));
-                    self.start_generating().await?;
-                }
-                _ = self.sig_rx.recv() => return Ok(ControlFlow::Break(())),
-            )
-        }
+                self.cancel_generation();
+                self.write("\n> ".to_string());
+            }
+        );
         Ok(ControlFlow::Continue(()))
     }
 
     async fn assistant_stream_finished(&mut self) -> Result<()> {
-        let Some(stream) = self.response_stream.take() else {
+        let Some(resp) = self.partial_resp.take() else {
             eprintln!("error_412143621, Can't stop if we're not streaming");
             return Ok(());
         };
-        let Some(msg) = stream.close() else {
+        let Some(msg) = resp.close() else {
             return Ok(());
         };
         let mut tool_results = self.handle_tool_calls(&msg.tool_calls).await?;
@@ -234,18 +216,19 @@ impl App {
         self.history.append(&mut tool_results);
 
         if any_tool_calls {
-            self.start_generating().await?;
+            self.start_generating()?;
         }
 
         Ok(())
     }
 
     fn cancel_generation(&mut self) {
-        let Some(stream) = self.response_stream.take() else {
+        self.ollama.cancel();
+        let Some(response) = self.partial_resp.take() else {
             eprintln!("error_666834826, Can't cancel if we're not generating");
             return;
         };
-        if let Some(msg) = stream.close() {
+        if let Some(msg) = response.close() {
             self.history.push(msg);
         }
     }
@@ -288,13 +271,14 @@ async fn main() -> Result<()> {
 
     let mut app = App {
         history,
-        ollama,
+        ollama: ollama_api::Api::new(ollama),
         state: Default::default(),
-        response_stream: None,
+        partial_resp: None,
         rx,
         sig_rx,
         stdout: io::stdout(),
     };
+    app.write("\n> ".to_string());
 
     while let ControlFlow::Continue(_) = app.step().await? {}
 
