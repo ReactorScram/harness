@@ -1,6 +1,6 @@
 //! Tools for the LLM to use
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail};
 use ollama_rs::generation::{
     chat::ChatMessage,
     tools::{Tool, ToolCall},
@@ -9,12 +9,6 @@ use std::error::Error;
 use std::time::Duration;
 use strict_path::StrictPath;
 
-/// Returns a secret test string that proves that the LLM can call tools
-#[ollama_rs::function]
-pub(crate) async fn get_secret() -> Result<String, Box<dyn Error + Send + Sync>> {
-    Ok("tray petal smirk rank".to_string())
-}
-
 fn host_allowed(host: &str) -> bool {
     matches!(
         host,
@@ -22,16 +16,42 @@ fn host_allowed(host: &str) -> bool {
     )
 }
 
-/// Web fetch for Plan mode
-#[ollama_rs::function]
-pub(crate) async fn fetch(url: String) -> Result<String, Box<dyn Error + Send + Sync>> {
+pub(crate) struct Fetch {}
+pub(crate) struct Ls {}
+pub(crate) struct Read {}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct FetchParams {
+    url: String,
+}
+
+impl Tool for Fetch {
+    type Params = FetchParams;
+
+    fn name() -> &'static str {
+        "fetch"
+    }
+
+    fn description() -> &'static str {
+        "Web fetch"
+    }
+
+    fn call(
+        &mut self,
+        _parameters: Self::Params,
+    ) -> impl Future<Output = Result<String, Box<dyn Error + Send + Sync>>> + Send {
+        unimplemented!() as std::future::Ready<_>
+    }
+}
+
+async fn fetch(url: String) -> Result<String> {
     let parsed = reqwest::Url::parse(&url)?;
     let host = parsed
         .host_str()
         .ok_or_else(|| anyhow!("url has not host"))?;
 
     if !host_allowed(host) {
-        Err(anyhow!("Host {host} is not allowed"))?;
+        bail!("Host {host} is not allowed");
     }
 
     let client = reqwest::Client::builder()
@@ -47,14 +67,39 @@ pub(crate) async fn fetch(url: String) -> Result<String, Box<dyn Error + Send + 
 
     let s = resp.text().await?;
     if s.len() > 20_000 {
-        Err(anyhow!("Response is too big"))?;
+        bail!("Response is too big");
     }
+    eprintln!("Fetched {} bytes", s.len());
 
     Ok(s)
 }
 
-fn ls_inner(path: Option<String>) -> Result<String, Box<dyn Error + Send + Sync>> {
-    let path = path.unwrap_or_else(|| ".".to_string());
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct LsParams {
+    path: Option<String>,
+}
+
+impl Tool for Ls {
+    type Params = LsParams;
+
+    fn name() -> &'static str {
+        "ls"
+    }
+
+    fn description() -> &'static str {
+        "List dir entries"
+    }
+
+    fn call(
+        &mut self,
+        _parameters: Self::Params,
+    ) -> impl Future<Output = Result<String, Box<dyn Error + Send + Sync>>> + Send {
+        unimplemented!() as std::future::Ready<_>
+    }
+}
+
+fn ls(args: LsParams) -> Result<String> {
+    let path = args.path.unwrap_or_else(|| ".".to_string());
     let path: StrictPath = StrictPath::with_boundary(".")?.strict_join(&path)?;
 
     let dir = path.strict_read_dir()?;
@@ -76,76 +121,91 @@ fn ls_inner(path: Option<String>) -> Result<String, Box<dyn Error + Send + Sync>
     Ok(output)
 }
 
-/// Lists the files in a directory
-#[ollama_rs::function]
-pub(crate) async fn ls(path: Option<String>) -> Result<String, Box<dyn Error + Send + Sync>> {
-    ls_inner(path)
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct ReadParams {
+    path: Option<String>,
 }
 
-/// Reads a whole file if it's valid UTF-8
-#[ollama_rs::function]
-pub(crate) async fn read(path: Option<String>) -> Result<String, Box<dyn Error + Send + Sync>> {
-    let path = path.unwrap_or_else(|| ".".to_string());
+impl Tool for Read {
+    type Params = ReadParams;
+
+    fn name() -> &'static str {
+        "read"
+    }
+
+    fn description() -> &'static str {
+        "Reads a UTF-8 file"
+    }
+
+    fn call(
+        &mut self,
+        _parameters: Self::Params,
+    ) -> impl Future<Output = Result<String, Box<dyn Error + Send + Sync>>> + Send {
+        unimplemented!() as std::future::Ready<_>
+    }
+}
+
+pub(crate) fn read(args: ReadParams) -> Result<String> {
+    let path = args.path.unwrap_or_else(|| ".".to_string());
     let path: StrictPath = StrictPath::with_boundary(".")?.strict_join(&path)?;
 
     let s = path.read_to_string()?;
     Ok(s)
 }
 
-async fn dispatch_tool(
-    name: &str,
-    args: serde_json::Value,
-) -> Result<String, Box<dyn Error + Send + Sync>> {
-    match name {
-        // FIXME: Ideally Fetch will be part of "Plan" mode and local file reads will be part of "Build" mode and they won't be allowed to inter-mingle. For testing it's fine.
-        "fetch" => {
-            let args = serde_json::from_value(args)?;
-            fetch.call(args).await
-        }
-        "get_secret" => {
-            let args = serde_json::from_value(args)?;
-            get_secret.call(args).await
-        }
-        "ls" => {
-            let args = serde_json::from_value(args)?;
-            ls.call(args).await
-        }
-        "read" => {
-            let args = serde_json::from_value(args)?;
-            read.call(args).await
-        }
-        _ => Err(anyhow!("invalid tool name").into()),
+#[derive(Default)]
+pub(crate) struct ToolSpace {}
+
+impl ToolSpace {
+    async fn fetch(&mut self, params: FetchParams) -> Result<String> {
+        fetch(params.url).await
+        // FIXME: Store into blob storage and return a key here
     }
-}
 
-pub(crate) async fn handle_call(call: &ToolCall) -> Result<ChatMessage> {
-    let id = call.id.as_ref().context("Missing tool call ID")?;
-    let name = call.function.name.as_str();
-    let args = call.function.arguments.clone();
+    async fn dispatch_tool(&mut self, name: &str, args: serde_json::Value) -> Result<String> {
+        match name {
+            // FIXME: Ideally Fetch will be part of "Plan" mode and local file reads will be part of "Build" mode and they won't be allowed to inter-mingle. For testing it's fine.
+            "fetch" => {
+                let args = serde_json::from_value(args)?;
+                self.fetch(args).await
+            }
+            "ls" => {
+                let args = serde_json::from_value(args)?;
+                ls(args)
+            }
+            "read" => {
+                let args = serde_json::from_value(args)?;
+                read(args)
+            }
+            _ => bail!("invalid tool name"),
+        }
+    }
 
-    let result = dispatch_tool(name, args).await;
-    let s = match result {
-        Ok(s) => s,
-        Err(e) => e.to_string(),
-    };
-    let msg = ChatMessage::tool(s)
-        .with_tool_call_id(id)
-        .with_tool_name(name);
-    Ok(msg)
+    pub(crate) async fn handle_call(&mut self, call: &ToolCall) -> Result<ChatMessage> {
+        let id = call.id.as_ref().context("Missing tool call ID")?;
+        let name = call.function.name.as_str();
+        let args = call.function.arguments.clone();
+
+        let result = self.dispatch_tool(name, args).await;
+        let s = match result {
+            Ok(s) => s,
+            Err(e) => e.to_string(),
+        };
+        let msg = ChatMessage::tool(s)
+            .with_tool_call_id(id)
+            .with_tool_name(name);
+        Ok(msg)
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    #[tokio::test]
-    async fn dispatch_tool() {
-        let actual = super::dispatch_tool("get_secret", serde_json::json! {{}})
-            .await
-            .unwrap();
-        assert_eq!(actual, "tray petal smirk rank");
-    }
-
     #[test]
     fn ls_inner() {
-        assert!(!super::ls_inner(None).unwrap().is_empty());
+        assert!(
+            !super::ls(super::LsParams { path: None })
+                .unwrap()
+                .is_empty()
+        );
     }
 }

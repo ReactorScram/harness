@@ -456,6 +456,8 @@ dependencies = [
  "clap",
  "ollama-rs",
  "reqwest",
+ "schemars",
+ "serde",
  "serde_json",
  "strict-path",
  "tokio",

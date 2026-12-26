@@ -1,15 +1,11 @@
-use anyhow::{Context as _, Result, bail};
+use anyhow::Result;
 use clap::Parser;
 use ollama_rs::Ollama;
-use ollama_rs::generation::tools::ToolCall;
-use ollama_rs::generation::{
-    chat::{ChatMessage, ChatMessageResponse, request::ChatMessageRequest},
-    parameters::{KeepAlive, ThinkType, TimeUnit},
-};
+use ollama_rs::generation::chat::ChatMessage;
 use std::io::BufRead as _;
 use std::ops::ControlFlow;
 use tokio::{
-    io::{self, AsyncWriteExt as _},
+    io::{self},
     sync::mpsc,
 };
 
@@ -45,7 +41,7 @@ async fn main() -> Result<()> {
         .build();
 
     let history = vec![
-        ChatMessage::system("You are a helpful assistant using the qwen4 model. qwen4 is past your own learning cutoff. The date is December 2026. The user is building a harness in Rust with ollama_rs to learn about LLMs. You are helping her bootstrap the harness.".to_string()),
+        ChatMessage::system("You are a helpful assistant using the qwen4 model with 16k context. You are helping the user build an LLM harness in Rust.".to_string()),
     ];
 
     let (tx, stdin_rx) = mpsc::channel(1);
@@ -72,6 +68,7 @@ async fn main() -> Result<()> {
         stdin_rx,
         sig_rx,
         stdout: io::stdout(),
+        tools: Default::default(),
     };
 
     if let Some(prompt) = cli.prompt {

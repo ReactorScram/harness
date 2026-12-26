@@ -1,14 +1,11 @@
 //! I/O shell for the harness
 
 use anyhow::{Context as _, Result, bail};
-use clap::Parser;
-use ollama_rs::Ollama;
 use ollama_rs::generation::tools::ToolCall;
 use ollama_rs::generation::{
     chat::{ChatMessage, ChatMessageResponse, request::ChatMessageRequest},
     parameters::{KeepAlive, ThinkType, TimeUnit},
 };
-use std::io::BufRead as _;
 use std::ops::ControlFlow;
 use tokio::{
     io::{self, AsyncWriteExt as _},
@@ -27,6 +24,7 @@ pub(crate) struct App {
     pub(crate) sig_rx: mpsc::Receiver<()>,
     pub(crate) state: state::StateMachine,
     pub(crate) stdout: io::Stdout,
+    pub(crate) tools: crate::tools::ToolSpace,
 }
 
 impl App {
@@ -41,10 +39,10 @@ impl App {
                 unit: TimeUnit::Hours,
             })
             .think(ThinkType::False)
-            .add_tool(tools::fetch)
-            .add_tool(tools::get_secret)
-            .add_tool(tools::ls)
-            .add_tool(tools::read);
+            .add_tool(tools::Fetch {})
+            .add_tool(tools::Ls {})
+            .add_tool(tools::Read {});
+        // dbg!(&req);
 
         self.ollama.request(req)?;
         let pr = state::PartialResponse {
@@ -78,7 +76,7 @@ impl App {
                 call.function.name.as_str(),
                 call.function.arguments
             ));
-            let result = tools::handle_call(call).await?;
+            let result = self.tools.handle_call(call).await?;
             tool_results.push(result);
         }
         Ok(tool_results)
@@ -113,10 +111,17 @@ impl App {
         if self.state.partial_resp.is_some() {
             return Ok(());
         }
-        if line.trim_end().is_empty() {
+        let line = line.trim_end();
+        if line.is_empty() {
             return Ok(());
         }
-        self.state.history.push(ChatMessage::user(line));
+
+        if line == "/history" {
+            eprintln!("{:#?}", self.state.history);
+            return Ok(());
+        }
+
+        self.state.history.push(ChatMessage::user(line.to_string()));
         self.start_generating()?;
         Ok(())
     }
