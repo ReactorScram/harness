@@ -17,6 +17,7 @@ use tokio::{
 };
 use tokio_stream::StreamExt;
 
+mod ollama_api;
 mod tools;
 
 const MODEL: &str = "qwen4-16k";
@@ -277,13 +278,13 @@ async fn main() -> Result<()> {
     let _stdin_thread = std::thread::spawn(move || pump_stdin(tx));
 
     let (tx, sig_rx) = mpsc::channel(1);
-    let _ctrl_c_task = tokio::task::spawn(async move {
-        loop {
-            tokio::signal::ctrl_c().await?;
-            let _ = tx.try_send(());
-        }
-        Ok::<_, anyhow::Error>(())
-    });
+    let _ctrl_c_task: tokio::task::JoinHandle<Result<(), anyhow::Error>> =
+        tokio::task::spawn(async move {
+            loop {
+                tokio::signal::ctrl_c().await?;
+                let _ = tx.try_send(());
+            }
+        });
 
     let mut app = App {
         history,
