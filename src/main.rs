@@ -25,8 +25,7 @@ fn pump_stdin(tx: mpsc::Sender<String>) -> Result<()> {
 }
 
 #[derive(Parser)]
-#[command(name = "harness", about = "Ask LLMs about stuff")]
-struct Cli {
+struct RunCli {
     /// An initial prompt to send before interactive input
     prompt: Option<String>,
 
@@ -39,9 +38,31 @@ struct Cli {
     build: bool,
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let cli = Cli::parse();
+#[derive(clap::Subcommand)]
+enum Command {
+    /// Run interactively with stdin and stdout
+    Run(RunCli),
+    /// Run self-tests using the Ollama API and then exit
+    Test,
+}
+
+#[derive(Parser)]
+#[command(
+    name = "harness",
+    about = "Ask LLMs about stuff",
+    subcommand_required(false)
+)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Command,
+}
+
+const DEFAULT_SYS_PROMPT: &str = "You are a helpful assistant using the qwen4 model with 16k token context. (About 55 KB of text)";
+
+const NO_TOOLS: &str =
+    "The user hasn't selected Plan Mode nor Build Mode, so you may not have any tools.";
+
+async fn main_run(cli: RunCli) -> Result<()> {
     if cli.plan && cli.build {
         bail!("You must pick build XOR plan, not both");
     }
@@ -51,14 +72,15 @@ async fn main() -> Result<()> {
         .port(11434)
         .build();
 
-    let system_prompt = std::fs::read_to_string("reference/README.md").unwrap_or_else(|_| "You are a helpful assistant using the qwen4 model with 16k token context. (About 55 KB of text)".to_string());
+    let system_prompt = std::fs::read_to_string("reference/README.md")
+        .unwrap_or_else(|_| DEFAULT_SYS_PROMPT.to_string());
 
     let tool_prompt = if cli.plan {
         "The user has selected Plan Mode, so you can read local files and fetch web pages, but you cannot edit or compile code."
     } else if cli.build {
         "The user has selected Build Mode, so you can edit local files, but you cannot fetch web pages nor compile code."
     } else {
-        "The user hasn't selected Plan Mode nor Build Mode, so you may not have any tools."
+        NO_TOOLS
     };
 
     let history = vec![
@@ -105,7 +127,36 @@ async fn main() -> Result<()> {
     while let ControlFlow::Continue(_) = app.step().await? {}
 
     // Optional: clean-up
-    eprintln!("Exited main loop");
+    println!();
 
     Ok(())
+}
+
+async fn main_test() -> Result<()> {
+    let ollama = Ollama::builder()
+        .host("http://192.168.1.21")
+        .port(11434)
+        .build();
+
+    let history = vec![
+        ChatMessage::system(DEFAULT_SYS_PROMPT.into()),
+        ChatMessage::system(NO_TOOLS.into()),
+    ];
+
+    let state = state::StateMachine {
+        history,
+        output_buf: vec![],
+        partial_resp: None,
+    };
+
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.cmd {
+        Command::Run(cli) => main_run(cli).await,
+        Command::Test => main_test().await,
+    }
 }

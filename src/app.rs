@@ -6,6 +6,7 @@ use ollama_rs::generation::{
     chat::{ChatMessage, ChatMessageResponse, request::ChatMessageRequest},
     parameters::{KeepAlive, ThinkType, TimeUnit},
 };
+use ollama_rs::models::ModelOptions;
 use std::ops::ControlFlow;
 use tokio::{
     io::{self, AsyncWriteExt as _},
@@ -14,7 +15,7 @@ use tokio::{
 
 use crate::state;
 
-const MODEL: &str = "qwen4-16k";
+const MODEL: &str = "qwen4:35b-a3b";
 
 /// I/O shell for the harness
 pub(crate) struct App {
@@ -32,11 +33,14 @@ impl App {
             return Ok(());
         }
 
+        let opts = ModelOptions::default().num_ctx(16_384).seed(36100525);
+
         let mut req = ChatMessageRequest::new(MODEL.to_string(), self.state.history.clone())
             .keep_alive(KeepAlive::Until {
                 time: 12,
                 unit: TimeUnit::Hours,
             })
+            .options(opts)
             .think(ThinkType::False);
 
         req.tools = self.tools.tool_list();
