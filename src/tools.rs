@@ -3,7 +3,7 @@
 use anyhow::{Context as _, Result, anyhow, bail};
 use ollama_rs::generation::{
     chat::ChatMessage,
-    tools::{Tool, ToolCall},
+    tools::{Tool, ToolCall, ToolInfo},
 };
 use std::error::Error;
 use std::time::Duration;
@@ -303,8 +303,10 @@ pub(crate) fn read_lines(args: ReadLinesParams) -> Result<String> {
     Ok(output)
 }
 
-#[derive(Default)]
-pub(crate) struct ToolSpace {}
+pub(crate) struct ToolSpace {
+    pub(crate) enable_plan: bool,
+    pub(crate) enable_build: bool,
+}
 
 impl ToolSpace {
     async fn fetch(&mut self, params: FetchParams) -> Result<String> {
@@ -315,15 +317,22 @@ impl ToolSpace {
     async fn dispatch_tool(&mut self, name: &str, args: serde_json::Value) -> Result<String> {
         match name {
             "edit_lines" => {
+                // FIXME: Less error-prone way to reject tools that are disabled in the current mode
+                if !self.enable_build {
+                    bail!("You cannot use edit_lines outside of Build Mode");
+                }
                 let args = serde_json::from_value(args)?;
                 edit_lines(&args)
             }
-            // FIXME: Ideally Fetch will be part of "Plan" mode and local file reads will be part of "Build" mode and they won't be allowed to inter-mingle. For testing it's fine.
             "fetch" => {
+                if !self.enable_plan {
+                    bail!("You cannot use fetch outside of Plan Mode");
+                }
                 let args = serde_json::from_value(args)?;
                 self.fetch(args).await
             }
             "grep" => {
+                // FIXME: Disable common tools if no mode is enabled
                 let args = serde_json::from_value(args)?;
                 grep(args)
             }
@@ -336,6 +345,26 @@ impl ToolSpace {
                 read_lines(args)
             }
             _ => bail!("invalid tool {name}"),
+        }
+    }
+
+    pub(crate) fn tool_list(&self) -> Vec<ToolInfo> {
+        if self.enable_plan {
+            vec![
+                ToolInfo::new::<_, Fetch>(),
+                ToolInfo::new::<_, Grep>(),
+                ToolInfo::new::<_, Ls>(),
+                ToolInfo::new::<_, ReadLines>(),
+            ]
+        } else if self.enable_build {
+            vec![
+                ToolInfo::new::<_, EditLines>(),
+                ToolInfo::new::<_, Grep>(),
+                ToolInfo::new::<_, Ls>(),
+                ToolInfo::new::<_, ReadLines>(),
+            ]
+        } else {
+            vec![]
         }
     }
 

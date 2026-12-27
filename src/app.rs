@@ -13,7 +13,6 @@ use tokio::{
 };
 
 use crate::state;
-use crate::tools;
 
 const MODEL: &str = "qwen4-16k";
 
@@ -33,18 +32,14 @@ impl App {
             return Ok(());
         }
 
-        let req = ChatMessageRequest::new(MODEL.to_string(), self.state.history.clone())
+        let mut req = ChatMessageRequest::new(MODEL.to_string(), self.state.history.clone())
             .keep_alive(KeepAlive::Until {
                 time: 12,
                 unit: TimeUnit::Hours,
             })
-            .think(ThinkType::False)
-            .add_tool(tools::EditLines {})
-            .add_tool(tools::Fetch {})
-            .add_tool(tools::Grep {})
-            .add_tool(tools::Ls {})
-            .add_tool(tools::ReadLines {});
-        // dbg!(&req);
+            .think(ThinkType::False);
+
+        req.tools = self.tools.tool_list();
 
         self.ollama.request(req)?;
         let pr = state::PartialResponse {
