@@ -24,7 +24,7 @@ pub(crate) struct ReadLines {}
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct EditLinesParams {
-    path: Option<String>,
+    path: String,
     /// 1-indexed line to start at
     start_line: u32,
     /// Number of lines to delete and replace with new content
@@ -52,11 +52,7 @@ impl Tool for EditLines {
     }
 }
 
-fn edit_lines(args: EditLinesParams) -> Result<String> {
-    let path = args.path.unwrap_or_else(|| ".".to_string());
-    let path: StrictPath = StrictPath::with_boundary(".")?.strict_join(&path)?;
-
-    let s = path.read_to_string()?;
+fn edit_lines_string(s: &str, args: &EditLinesParams) -> Result<String> {
     let lines: Vec<&str> = s.lines().collect();
 
     let start = args.start_line.saturating_sub(1) as usize;
@@ -71,13 +67,23 @@ fn edit_lines(args: EditLinesParams) -> Result<String> {
         output.push('\n');
     }
     output.push_str(&args.new_content);
-    if !args.new_content.ends_with("\n") {
+    if !args.new_content.ends_with("\n") && !args.new_content.is_empty() {
         output.push('\n');
     }
     for line in &lines[end..] {
         output.push_str(line);
         output.push('\n');
     }
+    Ok(output)
+}
+
+fn edit_lines(args: &EditLinesParams) -> Result<String> {
+    let path = &args.path;
+    let path: StrictPath = StrictPath::with_boundary(".")?.strict_join(path)?;
+
+    let s = path.read_to_string()?;
+
+    let output = edit_lines_string(&s, args)?;
 
     // FIXME: Use atomic rename trick
     path.write(output)?;
@@ -310,7 +316,7 @@ impl ToolSpace {
         match name {
             "edit_lines" => {
                 let args = serde_json::from_value(args)?;
-                edit_lines(args)
+                edit_lines(&args)
             }
             // FIXME: Ideally Fetch will be part of "Plan" mode and local file reads will be part of "Build" mode and they won't be allowed to inter-mingle. For testing it's fine.
             "fetch" => {
@@ -352,12 +358,69 @@ impl ToolSpace {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
-    fn ls_inner() {
-        assert!(
-            !super::ls(super::LsParams { path: None })
-                .unwrap()
-                .is_empty()
-        );
+    fn test_ls() {
+        assert!(!ls(LsParams { path: None }).unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_edit_lines() {
+        // Delete 1 line
+
+        let input = "line 1\nline 2\nline 3\n";
+        let args = EditLinesParams {
+            path: "".into(),
+            start_line: 2,
+            delete_count: 1,
+            new_content: "".to_string(),
+        };
+        let actual = edit_lines_string(input, &args).unwrap();
+        let expected = "line 1\nline 3\n";
+
+        assert_eq!(actual, expected);
+
+        // Insert 1 line
+
+        let input = "line 1\nline 2\n";
+        let args = EditLinesParams {
+            path: "".into(),
+            start_line: 2,
+            delete_count: 0,
+            new_content: "line 1.5\n".to_string(),
+        };
+        let actual = edit_lines_string(input, &args).unwrap();
+        let expected = "line 1\nline 1.5\nline 2\n";
+
+        assert_eq!(actual, expected);
+
+        // Insert 1 line
+
+        let input = "line 1\nline 2\n";
+        let args = EditLinesParams {
+            path: "".into(),
+            start_line: 1,
+            delete_count: 0,
+            new_content: "line 0.5\n".to_string(),
+        };
+        let actual = edit_lines_string(input, &args).unwrap();
+        let expected = "line 0.5\nline 1\nline 2\n";
+
+        assert_eq!(actual, expected);
+
+        // Insert 1 line
+
+        let input = "line 1\nline 2\n";
+        let args = EditLinesParams {
+            path: "".into(),
+            start_line: 3,
+            delete_count: 0,
+            new_content: "line 3\n".to_string(),
+        };
+        let actual = edit_lines_string(input, &args).unwrap();
+        let expected = "line 1\nline 2\nline 3\n";
+
+        assert_eq!(actual, expected);
     }
 }

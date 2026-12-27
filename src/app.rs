@@ -72,7 +72,7 @@ impl App {
 
     async fn handle_tool_calls(&mut self, tool_calls: &[ToolCall]) -> Result<Vec<ChatMessage>> {
         let mut tool_results = Vec::with_capacity(tool_calls.len());
-        for call in tool_calls.into_iter().take(1) {
+        for call in tool_calls.iter().take(1) {
             self.write(format!(
                 "Tool call: {} {}\n",
                 call.function.name.as_str(),
