@@ -17,6 +17,7 @@ fn host_allowed(host: &str) -> bool {
 }
 
 pub(crate) struct Fetch {}
+pub(crate) struct Grep {}
 pub(crate) struct Ls {}
 pub(crate) struct ReadLines {}
 
@@ -75,6 +76,58 @@ async fn fetch(url: String) -> Result<String> {
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct GrepParams {
+    /// Defaults to false
+    ignore_case: Option<bool>,
+    /// Needle to search for, e.g. "async fn"
+    pattern: String,
+    /// One file to search, e.g. "src/main.rs". Globs and directories not supported.
+    path: String,
+}
+
+impl Tool for Grep {
+    type Params = GrepParams;
+
+    fn name() -> &'static str {
+        "grep"
+    }
+
+    fn description() -> &'static str {
+        "Shells out to grep"
+    }
+
+    fn call(
+        &mut self,
+        _parameters: Self::Params,
+    ) -> impl Future<Output = Result<String, Box<dyn Error + Send + Sync>>> + Send {
+        unimplemented!() as std::future::Ready<_>
+    }
+}
+
+fn grep(args: GrepParams) -> Result<String> {
+    let path: StrictPath = StrictPath::with_boundary(".")?.strict_join(&args.path)?;
+
+    if !path.is_file() {
+        bail!("Cannot grep, this path is not a file");
+    }
+
+    // FIXME: Don't shell out
+    let mut cmd = std::process::Command::new("grep");
+    cmd.arg("--line-number");
+
+    let ignore_case = args.ignore_case.unwrap_or(false);
+
+    if ignore_case {
+        cmd.arg("--ignore-case");
+    }
+
+    let cmd = cmd.arg(args.pattern).arg(path.interop_path());
+    let output = cmd.output()?;
+    let output = String::from_utf8(output.stdout)?;
+    Ok(output)
+}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct LsParams {
     path: Option<String>,
 }
@@ -126,6 +179,7 @@ pub(crate) struct ReadLinesParams {
     path: Option<String>,
     /// 1-indexed line to start at
     start_line: u32,
+    /// Number of lines to return. Try reading 50 at a time since your token generation is slow.
     count: u32,
     /// Defaults to false
     include_line_numbers: Option<bool>,
@@ -195,6 +249,10 @@ impl ToolSpace {
             "fetch" => {
                 let args = serde_json::from_value(args)?;
                 self.fetch(args).await
+            }
+            "grep" => {
+                let args = serde_json::from_value(args)?;
+                grep(args)
             }
             "ls" => {
                 let args = serde_json::from_value(args)?;

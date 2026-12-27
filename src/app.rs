@@ -40,6 +40,7 @@ impl App {
             })
             .think(ThinkType::False)
             .add_tool(tools::Fetch {})
+            .add_tool(tools::Grep {})
             .add_tool(tools::Ls {})
             .add_tool(tools::ReadLines {});
         // dbg!(&req);
@@ -70,7 +71,7 @@ impl App {
 
     async fn handle_tool_calls(&mut self, tool_calls: &[ToolCall]) -> Result<Vec<ChatMessage>> {
         let mut tool_results = Vec::with_capacity(tool_calls.len());
-        for call in tool_calls {
+        for call in tool_calls.into_iter().take(1) {
             self.write(format!(
                 "Tool call: {} {}\n",
                 call.function.name.as_str(),
@@ -120,6 +121,8 @@ impl App {
             eprintln!("{:#?}", self.state.history);
             return Ok(());
         }
+
+        self.write("\n".to_string());
 
         self.state.history.push(ChatMessage::user(line.to_string()));
         self.start_generating()?;

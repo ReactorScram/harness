@@ -40,7 +40,7 @@ async fn main() -> Result<()> {
         .port(11434)
         .build();
 
-    let system_prompt = std::fs::read_to_string("reference/README.md")?;
+    let system_prompt = std::fs::read_to_string("reference/README.md").unwrap_or_else(|_| "You are a helpful assistant using the qwen4 model with 16k token context. (About 55 KB of text)".to_string());
     let history = vec![ChatMessage::system(system_prompt)];
 
     let (tx, stdin_rx) = mpsc::channel(1);
