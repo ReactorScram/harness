@@ -16,10 +16,73 @@ fn host_allowed(host: &str) -> bool {
     )
 }
 
+pub(crate) struct EditLines {}
 pub(crate) struct Fetch {}
 pub(crate) struct Grep {}
 pub(crate) struct Ls {}
 pub(crate) struct ReadLines {}
+
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+pub(crate) struct EditLinesParams {
+    path: Option<String>,
+    /// 1-indexed line to start at
+    start_line: u32,
+    /// Number of lines to delete and replace with new content
+    delete_count: u32,
+    /// The replacement text. If delete_count is 0, this text is inserted before start_line.
+    new_content: String,
+}
+
+impl Tool for EditLines {
+    type Params = EditLinesParams;
+
+    fn name() -> &'static str {
+        "edit_lines"
+    }
+
+    fn description() -> &'static str {
+        "Edit a text file by deleting some of its lines and adding new lines"
+    }
+
+    fn call(
+        &mut self,
+        _parameters: Self::Params,
+    ) -> impl Future<Output = Result<String, Box<dyn Error + Send + Sync>>> + Send {
+        unimplemented!() as std::future::Ready<_>
+    }
+}
+
+fn edit_lines(args: EditLinesParams) -> Result<String> {
+    let path = args.path.unwrap_or_else(|| ".".to_string());
+    let path: StrictPath = StrictPath::with_boundary(".")?.strict_join(&path)?;
+
+    let s = path.read_to_string()?;
+    let lines: Vec<&str> = s.lines().collect();
+
+    let start = args.start_line.saturating_sub(1) as usize;
+    if start > lines.len() {
+        bail!("Start line is beyond EOF");
+    }
+    let end = std::cmp::min(start + args.delete_count as usize, lines.len());
+
+    let mut output = String::new();
+    for line in &lines[0..start] {
+        output.push_str(line);
+        output.push('\n');
+    }
+    output.push_str(&args.new_content);
+    if !args.new_content.ends_with("\n") {
+        output.push('\n');
+    }
+    for line in &lines[end..] {
+        output.push_str(line);
+        output.push('\n');
+    }
+
+    // FIXME: Use atomic rename trick
+    path.write(output)?;
+    Ok("Success".to_string())
+}
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct FetchParams {
@@ -245,6 +308,10 @@ impl ToolSpace {
 
     async fn dispatch_tool(&mut self, name: &str, args: serde_json::Value) -> Result<String> {
         match name {
+            "edit_lines" => {
+                let args = serde_json::from_value(args)?;
+                edit_lines(args)
+            }
             // FIXME: Ideally Fetch will be part of "Plan" mode and local file reads will be part of "Build" mode and they won't be allowed to inter-mingle. For testing it's fine.
             "fetch" => {
                 let args = serde_json::from_value(args)?;

@@ -39,6 +39,7 @@ impl App {
                 unit: TimeUnit::Hours,
             })
             .think(ThinkType::False)
+            .add_tool(tools::EditLines {})
             .add_tool(tools::Fetch {})
             .add_tool(tools::Grep {})
             .add_tool(tools::Ls {})
