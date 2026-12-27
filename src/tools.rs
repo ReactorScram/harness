@@ -177,7 +177,7 @@ impl ToolSpace {
                 let args = serde_json::from_value(args)?;
                 read(args)
             }
-            _ => bail!("invalid tool name"),
+            _ => bail!("invalid tool {name}"),
         }
     }
 
