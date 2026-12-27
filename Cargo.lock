@@ -449,22 +449,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "harness"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "ollama-rs",
- "reqwest",
- "schemars",
- "serde",
- "serde_json",
- "strict-path",
- "tokio",
- "tokio-stream",
-]
-
-[[package]]
 name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1230,6 +1214,22 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "scram_harness"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "ollama-rs",
+ "reqwest",
+ "schemars",
+ "serde",
+ "serde_json",
+ "strict-path",
+ "tokio",
+ "tokio-stream",
+]
 
 [[package]]
 name = "security-framework"

@@ -18,7 +18,7 @@ fn host_allowed(host: &str) -> bool {
 
 pub(crate) struct Fetch {}
 pub(crate) struct Ls {}
-pub(crate) struct Read {}
+pub(crate) struct ReadLines {}
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct FetchParams {
@@ -122,19 +122,24 @@ fn ls(args: LsParams) -> Result<String> {
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
-pub(crate) struct ReadParams {
+pub(crate) struct ReadLinesParams {
     path: Option<String>,
+    /// 1-indexed line to start at
+    start_line: u32,
+    count: u32,
+    /// Defaults to false
+    include_line_numbers: Option<bool>,
 }
 
-impl Tool for Read {
-    type Params = ReadParams;
+impl Tool for ReadLines {
+    type Params = ReadLinesParams;
 
     fn name() -> &'static str {
-        "read"
+        "read_lines"
     }
 
     fn description() -> &'static str {
-        "Reads a UTF-8 file"
+        "Reads a line-indexed slice of a UTF-8 file"
     }
 
     fn call(
@@ -145,12 +150,34 @@ impl Tool for Read {
     }
 }
 
-pub(crate) fn read(args: ReadParams) -> Result<String> {
+pub(crate) fn read_lines(args: ReadLinesParams) -> Result<String> {
     let path = args.path.unwrap_or_else(|| ".".to_string());
     let path: StrictPath = StrictPath::with_boundary(".")?.strict_join(&path)?;
 
     let s = path.read_to_string()?;
-    Ok(s)
+    let lines: Vec<&str> = s.lines().collect();
+
+    let start = args.start_line.saturating_sub(1);
+    let end = ((start + args.count) as usize).min(lines.len());
+    let slice = &lines[start as usize..end];
+
+    let mut output = String::new();
+
+    let include_line_numbers = args.include_line_numbers.unwrap_or(false);
+
+    if include_line_numbers {
+        // Figure out the padding
+        let width = end.to_string().len();
+        for (i, line) in slice.iter().enumerate() {
+            output.push_str(&format!("{:>width$} | {}\n", start as usize + i + 1, line));
+        }
+    } else {
+        for line in slice {
+            output.push_str(line);
+            output.push('\n');
+        }
+    }
+    Ok(output)
 }
 
 #[derive(Default)]
@@ -173,9 +200,9 @@ impl ToolSpace {
                 let args = serde_json::from_value(args)?;
                 ls(args)
             }
-            "read" => {
+            "read_lines" => {
                 let args = serde_json::from_value(args)?;
-                read(args)
+                read_lines(args)
             }
             _ => bail!("invalid tool {name}"),
         }

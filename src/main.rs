@@ -40,9 +40,8 @@ async fn main() -> Result<()> {
         .port(11434)
         .build();
 
-    let history = vec![
-        ChatMessage::system("You are a helpful assistant using the qwen4 model with 16k context. You are helping the user build an LLM harness in Rust.".to_string()),
-    ];
+    let system_prompt = std::fs::read_to_string("reference/README.md")?;
+    let history = vec![ChatMessage::system(system_prompt)];
 
     let (tx, stdin_rx) = mpsc::channel(1);
     let _stdin_thread = std::thread::spawn(move || pump_stdin(tx));

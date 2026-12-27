@@ -41,7 +41,7 @@ impl App {
             .think(ThinkType::False)
             .add_tool(tools::Fetch {})
             .add_tool(tools::Ls {})
-            .add_tool(tools::Read {});
+            .add_tool(tools::ReadLines {});
         // dbg!(&req);
 
         self.ollama.request(req)?;
