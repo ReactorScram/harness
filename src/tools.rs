@@ -112,27 +112,26 @@ pub(crate) struct GrepParams {
     path: String,
 }
 
-fn grep(args: GrepParams) -> Result<String> {
+fn grep_string(args: &GrepParams, s: &str) -> Result<String> {
+    let ignore_case = args.ignore_case.unwrap_or(false);
+    let re = regex::RegexBuilder::new(&args.pattern)
+        .case_insensitive(ignore_case)
+        .build()?;
+
+    let mut output = String::new();
+    for (i, line) in s.lines().enumerate() {
+        if re.is_match(line) {
+            output.push_str(&format!("{}:{}\n", i + 1, line));
+        }
+    }
+    Ok(output)
+}
+
+fn grep(args: &GrepParams) -> Result<String> {
     let path: StrictPath = StrictPath::with_boundary(".")?.strict_join(&args.path)?;
 
-    if !path.is_file() {
-        bail!("Cannot grep, this path is not a file");
-    }
-
-    // FIXME: Don't shell out
-    let mut cmd = std::process::Command::new("grep");
-    cmd.arg("--line-number");
-
-    let ignore_case = args.ignore_case.unwrap_or(false);
-
-    if ignore_case {
-        cmd.arg("--ignore-case");
-    }
-
-    let cmd = cmd.arg(args.pattern).arg(path.interop_path());
-    let output = cmd.output()?;
-    let output = String::from_utf8(output.stdout)?;
-    Ok(output)
+    let s = path.read_to_string()?;
+    grep_string(args, &s)
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -209,7 +208,7 @@ fn all_tools() -> BTreeMap<String, ToolInfo> {
             "Edit a text file by deleting some of its lines and adding new lines",
         ),
         info::<FetchParams>("fetch", "Web fetch"),
-        info::<GrepParams>("grep", "Greps a single file with regex"),
+        info::<GrepParams>("grep", "Searches a single file using Rust's regex crate"),
         info::<ls::Params>("ls", "List dir entries"),
         info::<ReadLinesParams>("read_lines", "Reads a line-indexed slice of a UTF-8 file"),
     ]
@@ -264,7 +263,7 @@ impl ToolSpace {
             "grep" => {
                 // FIXME: Disable common tools if no mode is enabled
                 let args = serde_json::from_value(args)?;
-                grep(args)
+                grep(&args)
             }
             "ls" => {
                 let args = serde_json::from_value(args)?;

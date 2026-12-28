@@ -76,6 +76,22 @@ impl App {
         Ok(tool_results)
     }
 
+    async fn handle_finished_message(&mut self, msg: &ChatMessage) -> Result<()> {
+        ensure!(self.ollama.is_idle());
+
+        let tool_calls = msg.tool_calls.clone();
+        self.write("\n".to_string());
+        let mut tool_results = self.handle_tool_calls(&tool_calls).await?;
+        let any_tool_calls = !tool_results.is_empty();
+        self.state.history.append(&mut tool_results);
+
+        if any_tool_calls {
+            self.start_generating()?;
+        }
+        self.pump_stdout().await?;
+        Ok(())
+    }
+
     async fn handle_response(&mut self, resp: Option<ChatMessageResponse>) -> Result<()> {
         let Some(resp) = resp else {
             return Ok(());
@@ -88,20 +104,10 @@ impl App {
             self.write(resp.message.content.clone());
         }
 
-        let finished_msg = self.state.handle_response(resp);
-        if let Some(msg) = finished_msg {
-            ensure!(self.ollama.is_idle());
-
-            let tool_calls = msg.tool_calls.clone();
-            self.write("\n".to_string());
-            let mut tool_results = self.handle_tool_calls(&tool_calls).await?;
-            let any_tool_calls = !tool_results.is_empty();
-            self.state.history.append(&mut tool_results);
-
-            if any_tool_calls {
-                self.start_generating()?;
-            }
-            self.pump_stdout().await?;
+        if let Some(finished_msg) = self.state.handle_response(resp) {
+            // Pointless clone to make the borrow checker happy
+            let msg = finished_msg.clone();
+            self.handle_finished_message(&msg).await?;
         }
         Ok(())
     }
@@ -138,22 +144,23 @@ impl App {
         self.write("\n".to_string());
 
         self.state.history.push(ChatMessage::user(line.to_string()));
-        // FIXME: Turn the ETA back on, I liked that
         self.start_generating()?;
         Ok(())
     }
 
+    fn handle_interrupt(&mut self) -> Result<ControlFlow<(), ()>> {
+        let was_idle = self.ollama.is_idle();
+        self.cancel_generation()?;
+        if was_idle {
+            Ok(ControlFlow::Break(()))
+        } else {
+            Ok(ControlFlow::Continue(()))
+        }
+    }
+
     fn handle_input(&mut self, input: Input) -> Result<ControlFlow<(), ()>> {
         match input {
-            Input::Interrupt => {
-                let was_idle = self.ollama.is_idle();
-                self.cancel_generation()?;
-                if was_idle {
-                    Ok(ControlFlow::Break(()))
-                } else {
-                    Ok(ControlFlow::Continue(()))
-                }
-            }
+            Input::Interrupt => self.handle_interrupt(),
             Input::Stdin(line) => {
                 self.handle_stdin(&line)?;
                 Ok(ControlFlow::Continue(()))
