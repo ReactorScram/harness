@@ -41,6 +41,14 @@ struct RunCli {
     /// Enable disk write tools like `edit_lines` needed for code writing. This implicitly enables `disk_read`. I recommend to keep web access OFF if disk writes are on.
     #[arg(long)]
     disk_write: bool,
+
+    /// Ollama API host
+    #[arg(long)]
+    host: Option<String>,
+
+    /// Path to system prompt file.
+    #[arg(long)]
+    sys_prompt_path: Option<String>,
 }
 
 #[derive(clap::Subcommand)]
@@ -64,19 +72,19 @@ struct Cli {
     cmd: Command,
 }
 
-const DEFAULT_SYS_PROMPT: &str = "You are a helpful assistant using the qwen4 model with 16k token context. (About 55 KB of text)";
-
-const NO_TOOLS: &str =
-    "The user hasn't selected Plan Mode nor Build Mode, so you may not have any tools.";
+const DEFAULT_SYS_PROMPT: &str = "You are a helpful assistant using the qwen4 model in 'scram_harness' with 16k token context. (About 600 lines of code)";
 
 async fn main_run(cli: RunCli) -> Result<()> {
     let ollama = Ollama::builder()
-        .host("http://127.0.0.1")
+        .host(cli.host.as_deref().unwrap_or("http://127.0.0.1"))
         .port(11434)
         .build();
 
-    let system_prompt = std::fs::read_to_string("reference/README.md")
-        .unwrap_or_else(|_| DEFAULT_SYS_PROMPT.to_string());
+    let system_prompt = if let Some(path) = cli.sys_prompt_path {
+        std::fs::read_to_string(path)?
+    } else {
+        DEFAULT_SYS_PROMPT.to_string()
+    };
 
     let disk_prompt = if cli.disk_write {
         "You can read and write files in the current directory."

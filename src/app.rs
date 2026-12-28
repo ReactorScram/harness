@@ -37,8 +37,10 @@ impl App {
             return Ok(());
         }
 
-        self.ollama
+        let ttfb_estimate = self
+            .ollama
             .request_complex(self.state.history.clone(), self.tools.tool_list())?;
+        self.write(format!("TTFB estimate: {ttfb_estimate:?}\n"));
         Ok(())
     }
 

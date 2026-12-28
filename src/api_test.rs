@@ -73,7 +73,7 @@ pub(crate) async fn run() -> Result<()> {
 
     app.state.history = vec![
         ChatMessage::system(crate::DEFAULT_SYS_PROMPT.into()),
-        ChatMessage::system(crate::NO_TOOLS.into()),
+        ChatMessage::system("You have no tools in this session.".into()),
         ChatMessage::user("What's your name?".into()),
     ];
     app.infer().await?;
