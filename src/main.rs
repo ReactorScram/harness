@@ -154,7 +154,7 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
         Command::Ls => {
-            let s = tools::ls(tools::LsParams { path: None })?;
+            let s = tools::ls::call(tools::ls::Params { path: None })?;
             println!("{s}");
             Ok(())
         }
