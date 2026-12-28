@@ -59,7 +59,11 @@ impl App {
 
     async fn handle_tool_calls(&mut self, tool_calls: &[ToolCall]) -> Result<Vec<ChatMessage>> {
         let mut tool_results = Vec::with_capacity(tool_calls.len());
-        // FIXME: Soft limit on multiple tool calls
+
+        // On my local CPU node, 3,000 bytes of new data is roughly 30 seconds of Time-To-First-Byte. So cut off tool responses after that.
+        // FIXME: Impl
+        let _byte_budget = 3_000;
+
         for call in tool_calls {
             self.write(format!(
                 "Tool call: {} {}\n",
@@ -102,7 +106,22 @@ impl App {
         Ok(())
     }
 
-    pub(crate) fn handle_stdin(&mut self, line: String) -> Result<()> {
+    fn handle_slash_command(&mut self, line: &str) -> Result<()> {
+        if line == "/history" {
+            eprintln!("{:#?}", self.state.history);
+        } else if line == "/interrupt" {
+            let now = jiff::ZonedDateTime::now().round(jiff::Unit::Second)?;
+            let mut msg = ChatMessage::tool(format!("{now}"));
+            msg.tool_name = Some("automated_messages".to_string());
+            self.state.history.push(msg);
+            self.start_generating()?;
+        } else {
+            eprintln!("Unknown slash command");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn handle_stdin(&mut self, line: &str) -> Result<()> {
         if self.assistant_is_working() {
             // Ignore stdin during assistant turn
             return Ok(());
@@ -112,16 +131,8 @@ impl App {
             return Ok(());
         }
 
-        if line == "/history" {
-            eprintln!("{:#?}", self.state.history);
-            return Ok(());
-        } else if line == "/interrupt" {
-            let now = jiff::ZonedDateTime::now().round(jiff::Unit::Second)?;
-            let mut msg = ChatMessage::tool(format!("{now}"));
-            msg.tool_name = Some("automated_messages".to_string());
-            self.state.history.push(msg);
-            self.start_generating()?;
-            return Ok(());
+        if line.starts_with('/') {
+            return self.handle_slash_command(line);
         }
 
         self.write("\n".to_string());
@@ -144,7 +155,7 @@ impl App {
                 }
             }
             Input::Stdin(line) => {
-                self.handle_stdin(line)?;
+                self.handle_stdin(&line)?;
                 Ok(ControlFlow::Continue(()))
             }
         }

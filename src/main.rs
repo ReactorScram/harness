@@ -100,7 +100,7 @@ async fn main_run(cli: RunCli) -> Result<()> {
     };
 
     let history = vec![ChatMessage::system(
-        [system_prompt.as_str(), disk_prompt, web_prompt].join("\n"),
+        [system_prompt.as_str(), disk_prompt, web_prompt, "Tool calls are limited to 3,000 bytes of output so that assistant turns stay under 30 seconds. Only read 30 lines at a time from files, and think out loud so you aren't stuck reading for several minutes."].join("\n"),
     )];
 
     let (input_tx, mut input_rx) = mpsc::channel(1);
@@ -138,7 +138,7 @@ async fn main_run(cli: RunCli) -> Result<()> {
     };
 
     if let Some(prompt) = cli.prompt {
-        app.handle_stdin(prompt)?;
+        app.handle_stdin(&prompt)?;
     }
 
     while let ControlFlow::Continue(_) = app.step(&mut input_rx).await? {}

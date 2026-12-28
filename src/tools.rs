@@ -108,7 +108,7 @@ pub(crate) struct GrepParams {
     ignore_case: Option<bool>,
     /// Needle to search for, e.g. "async fn"
     pattern: String,
-    /// One file to search, e.g. "src/main.rs". Globs and directories not supported.
+    /// One file to search, e.g. "src/main.rs". Directories like "src" will fail.
     path: String,
 }
 
@@ -140,7 +140,7 @@ pub(crate) struct ReadLinesParams {
     path: Option<String>,
     /// 1-indexed line to start at
     start_line: u32,
-    /// Number of lines to return. Try reading 50 at a time since your token generation is slow.
+    /// Number of lines to return.
     count: u32,
     /// Defaults to false
     include_line_numbers: Option<bool>,
