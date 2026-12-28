@@ -104,9 +104,12 @@ async fn main_run(cli: RunCli) -> Result<()> {
 
     let state = state::StateMachine::new(history);
 
-    let tools = tools::ToolSpace {
-        enable_plan: cli.plan,
-        enable_build: cli.build,
+    let tools = if cli.plan {
+        tools::ToolSpace::new_plan()
+    } else if cli.build {
+        tools::ToolSpace::new_build()
+    } else {
+        tools::ToolSpace::default()
     };
 
     let mut app = app::App {

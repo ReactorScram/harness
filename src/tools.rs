@@ -3,9 +3,9 @@
 use anyhow::{Context as _, Result, anyhow, bail};
 use ollama_rs::generation::{
     chat::ChatMessage,
-    tools::{Tool, ToolCall, ToolInfo},
+    tools::{Parameters, ToolCall, ToolInfo},
 };
-use std::error::Error;
+use std::collections::BTreeMap;
 use std::time::Duration;
 use strict_path::StrictPath;
 
@@ -16,12 +16,6 @@ fn host_allowed(host: &str) -> bool {
     )
 }
 
-pub(crate) struct EditLines {}
-pub(crate) struct Fetch {}
-pub(crate) struct Grep {}
-pub(crate) struct Ls {}
-pub(crate) struct ReadLines {}
-
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct EditLinesParams {
     path: String,
@@ -31,25 +25,6 @@ pub(crate) struct EditLinesParams {
     delete_count: u32,
     /// The replacement text. If delete_count is 0, this text is inserted before start_line.
     new_content: String,
-}
-
-impl Tool for EditLines {
-    type Params = EditLinesParams;
-
-    fn name() -> &'static str {
-        "edit_lines"
-    }
-
-    fn description() -> &'static str {
-        "Edit a text file by deleting some of its lines and adding new lines"
-    }
-
-    fn call(
-        &mut self,
-        _parameters: Self::Params,
-    ) -> impl Future<Output = Result<String, Box<dyn Error + Send + Sync>>> + Send {
-        unimplemented!() as std::future::Ready<_>
-    }
 }
 
 fn edit_lines_string(s: &str, args: &EditLinesParams) -> Result<String> {
@@ -94,26 +69,6 @@ fn edit_lines(args: &EditLinesParams) -> Result<String> {
 pub(crate) struct FetchParams {
     url: String,
 }
-
-impl Tool for Fetch {
-    type Params = FetchParams;
-
-    fn name() -> &'static str {
-        "fetch"
-    }
-
-    fn description() -> &'static str {
-        "Web fetch"
-    }
-
-    fn call(
-        &mut self,
-        _parameters: Self::Params,
-    ) -> impl Future<Output = Result<String, Box<dyn Error + Send + Sync>>> + Send {
-        unimplemented!() as std::future::Ready<_>
-    }
-}
-
 async fn fetch(url: String) -> Result<String> {
     let parsed = reqwest::Url::parse(&url)?;
     let host = parsed
@@ -154,25 +109,6 @@ pub(crate) struct GrepParams {
     path: String,
 }
 
-impl Tool for Grep {
-    type Params = GrepParams;
-
-    fn name() -> &'static str {
-        "grep"
-    }
-
-    fn description() -> &'static str {
-        "Shells out to grep"
-    }
-
-    fn call(
-        &mut self,
-        _parameters: Self::Params,
-    ) -> impl Future<Output = Result<String, Box<dyn Error + Send + Sync>>> + Send {
-        unimplemented!() as std::future::Ready<_>
-    }
-}
-
 fn grep(args: GrepParams) -> Result<String> {
     let path: StrictPath = StrictPath::with_boundary(".")?.strict_join(&args.path)?;
 
@@ -199,25 +135,6 @@ fn grep(args: GrepParams) -> Result<String> {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct LsParams {
     path: Option<String>,
-}
-
-impl Tool for Ls {
-    type Params = LsParams;
-
-    fn name() -> &'static str {
-        "ls"
-    }
-
-    fn description() -> &'static str {
-        "List dir entries"
-    }
-
-    fn call(
-        &mut self,
-        _parameters: Self::Params,
-    ) -> impl Future<Output = Result<String, Box<dyn Error + Send + Sync>>> + Send {
-        unimplemented!() as std::future::Ready<_>
-    }
 }
 
 fn ls(args: LsParams) -> Result<String> {
@@ -254,25 +171,6 @@ pub(crate) struct ReadLinesParams {
     include_line_numbers: Option<bool>,
 }
 
-impl Tool for ReadLines {
-    type Params = ReadLinesParams;
-
-    fn name() -> &'static str {
-        "read_lines"
-    }
-
-    fn description() -> &'static str {
-        "Reads a line-indexed slice of a UTF-8 file"
-    }
-
-    fn call(
-        &mut self,
-        _parameters: Self::Params,
-    ) -> impl Future<Output = Result<String, Box<dyn Error + Send + Sync>>> + Send {
-        unimplemented!() as std::future::Ready<_>
-    }
-}
-
 pub(crate) fn read_lines(args: ReadLinesParams) -> Result<String> {
     let path = args.path.unwrap_or_else(|| ".".to_string());
     let path: StrictPath = StrictPath::with_boundary(".")?.strict_join(&path)?;
@@ -303,31 +201,80 @@ pub(crate) fn read_lines(args: ReadLinesParams) -> Result<String> {
     Ok(output)
 }
 
+fn info<P: Parameters>(name: &str, description: &str) -> ToolInfo {
+    let mut settings = schemars::generate::SchemaSettings::draft07();
+    settings.inline_subschemas = true;
+    let generator = settings.into_generator();
+
+    let parameters = generator.into_root_schema_for::<P>();
+
+    ToolInfo {
+        tool_type: ollama_rs::generation::tools::ToolType::Function,
+        function: ollama_rs::generation::tools::ToolFunctionInfo {
+            name: name.to_string(),
+            description: description.to_string(),
+            parameters,
+        },
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct ToolSpace {
-    pub(crate) enable_plan: bool,
-    pub(crate) enable_build: bool,
+    tools: BTreeMap<String, ToolInfo>,
+}
+
+fn all_tools() -> BTreeMap<String, ToolInfo> {
+    [
+        info::<EditLinesParams>(
+            "edit_lines",
+            "Edit a text file by deleting some of its lines and adding new lines",
+        ),
+        info::<FetchParams>("fetch", "Web fetch"),
+        info::<GrepParams>("grep", "Greps a single file with regex"),
+        info::<LsParams>("ls", "List dir entries"),
+        info::<ReadLinesParams>("read_lines", "Reads a line-indexed slice of a UTF-8 file"),
+    ]
+    .into_iter()
+    .map(|i| (i.function.name.clone(), i))
+    .collect()
 }
 
 impl ToolSpace {
+    pub(crate) fn new_plan() -> Self {
+        let all_tools = all_tools();
+        Self {
+            tools: ["fetch", "grep", "ls", "read_lines"]
+                .into_iter()
+                .map(|name| (name.into(), all_tools.get(name).unwrap().clone()))
+                .collect(),
+        }
+    }
+
+    pub(crate) fn new_build() -> Self {
+        let all_tools = all_tools();
+        Self {
+            tools: ["edit_lines", "grep", "ls", "read_lines"]
+                .into_iter()
+                .map(|name| (name.into(), all_tools.get(name).unwrap().clone()))
+                .collect(),
+        }
+    }
+
     async fn fetch(&mut self, params: FetchParams) -> Result<String> {
         fetch(params.url).await
         // FIXME: Store into blob storage and return a key here
     }
 
     async fn dispatch_tool(&mut self, name: &str, args: serde_json::Value) -> Result<String> {
+        if !self.tools.contains_key(name) {
+            bail!("Tool {name} does not exist or is not allowed in current mode, error_752878880");
+        }
         match name {
             "edit_lines" => {
-                // FIXME: Less error-prone way to reject tools that are disabled in the current mode
-                if !self.enable_build {
-                    bail!("You cannot use edit_lines outside of Build Mode");
-                }
                 let args = serde_json::from_value(args)?;
                 edit_lines(&args)
             }
             "fetch" => {
-                if !self.enable_plan {
-                    bail!("You cannot use fetch outside of Plan Mode");
-                }
                 let args = serde_json::from_value(args)?;
                 self.fetch(args).await
             }
@@ -344,28 +291,12 @@ impl ToolSpace {
                 let args = serde_json::from_value(args)?;
                 read_lines(args)
             }
-            _ => bail!("invalid tool {name}"),
+            _ => bail!("Impossible invalid tool name {name}, error_935822653"),
         }
     }
 
     pub(crate) fn tool_list(&self) -> Vec<ToolInfo> {
-        if self.enable_plan {
-            vec![
-                ToolInfo::new::<_, Fetch>(),
-                ToolInfo::new::<_, Grep>(),
-                ToolInfo::new::<_, Ls>(),
-                ToolInfo::new::<_, ReadLines>(),
-            ]
-        } else if self.enable_build {
-            vec![
-                ToolInfo::new::<_, EditLines>(),
-                ToolInfo::new::<_, Grep>(),
-                ToolInfo::new::<_, Ls>(),
-                ToolInfo::new::<_, ReadLines>(),
-            ]
-        } else {
-            vec![]
-        }
+        self.tools.values().cloned().collect()
     }
 
     pub(crate) async fn handle_call(&mut self, call: &ToolCall) -> Result<ChatMessage> {
