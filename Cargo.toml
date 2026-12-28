@@ -8,6 +8,7 @@ repository = "https://github.com/ReactorScram/harness"
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 humansize = "2.1.3"
+jiff = "1.1.1"
 ollama-rs = { version = "0.3.7", features = ["macros", "stream", "tokio", "tokio-stream"] }
 reqwest = "0.13.5"
 schemars = "1.2.3"

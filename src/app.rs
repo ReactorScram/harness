@@ -113,11 +113,19 @@ impl App {
         if line == "/history" {
             eprintln!("{:#?}", self.state.history);
             return Ok(());
+        } else if line == "/interrupt" {
+            let now = jiff::ZonedDateTime::now().round(jiff::Unit::Second)?;
+            let mut msg = ChatMessage::tool(format!("{now}"));
+            msg.tool_name = Some("automated_messages".to_string());
+            self.state.history.push(msg);
+            self.start_generating()?;
+            return Ok(());
         }
 
         self.write("\n".to_string());
 
         self.state.history.push(ChatMessage::user(line.to_string()));
+        // FIXME: Turn the ETA back on, I liked that
         self.start_generating()?;
         Ok(())
     }
