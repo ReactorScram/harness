@@ -5,8 +5,8 @@ use ollama_rs::generation::{
     chat::ChatMessage,
     tools::{Parameters, ToolCall, ToolInfo},
 };
-use std::collections::BTreeMap;
 use std::time::Duration;
+use std::{collections::BTreeMap, os::unix::fs::MetadataExt};
 use strict_path::StrictPath;
 
 fn host_allowed(host: &str) -> bool {
@@ -134,30 +134,60 @@ fn grep(args: GrepParams) -> Result<String> {
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct LsParams {
-    path: Option<String>,
+    pub(crate) path: Option<String>,
 }
 
-fn ls(args: LsParams) -> Result<String> {
+pub(crate) fn ls(args: LsParams) -> Result<String> {
     let path = args.path.unwrap_or_else(|| ".".to_string());
     let path: StrictPath = StrictPath::with_boundary(".")?.strict_join(&path)?;
 
     let dir = path.strict_read_dir()?;
-    let mut output = String::new();
 
-    // FIXME: Limit result count
+    let mut entries = vec![];
     for path in dir {
         let path = path?;
-        let name = path.strictpath_file_name();
-        let Some(name) = name else {
-            continue;
-        };
-
-        let name = name
-            .to_str()
-            .ok_or_else(|| anyhow!("Path isn't valid UTF-8"))?;
-        output.push_str(&format!("{name}\n"));
+        entries.push(path);
+        if entries.len() >= 100 {
+            bail!(
+                "Too many entries in this dir, ask ReactorScram to implement directory paging somehow!"
+            );
+        }
     }
-    Ok(output)
+    entries.sort();
+
+    if entries.len() <= 20 {
+        let mut output = "name    size    lines    preview\n----\n".to_string();
+        for entry in entries {
+            let name = entry.strictpath_file_name();
+            let Some(name) = name else {
+                continue;
+            };
+
+            let name = name
+                .to_str()
+                .ok_or_else(|| anyhow!("Path isn't valid UTF-8"))?;
+            let size = entry.metadata()?.size();
+            let size = humansize::format_size(size, humansize::DECIMAL);
+            output.push_str(&format!("{name}    {size}\n"));
+        }
+        Ok(output)
+    } else {
+        let mut output = "name    size\n----\n".to_string();
+        for entry in entries {
+            let name = entry.strictpath_file_name();
+            let Some(name) = name else {
+                continue;
+            };
+
+            let name = name
+                .to_str()
+                .ok_or_else(|| anyhow!("Path isn't valid UTF-8"))?;
+            let size = entry.metadata()?.size();
+            let size = humansize::format_size(size, humansize::DECIMAL);
+            output.push_str(&format!("{name}    {size}\n"));
+        }
+        Ok(output)
+    }
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -240,23 +270,27 @@ fn all_tools() -> BTreeMap<String, ToolInfo> {
 }
 
 impl ToolSpace {
-    pub(crate) fn new_plan() -> Self {
+    pub(crate) fn enable_web(&mut self) {
         let all_tools = all_tools();
-        Self {
-            tools: ["fetch", "grep", "ls", "read_lines"]
-                .into_iter()
-                .map(|name| (name.into(), all_tools.get(name).unwrap().clone()))
-                .collect(),
+        for name in ["fetch"] {
+            self.tools
+                .insert(name.into(), all_tools.get(name).unwrap().clone());
         }
     }
 
-    pub(crate) fn new_build() -> Self {
+    pub(crate) fn enable_disk_read(&mut self) {
         let all_tools = all_tools();
-        Self {
-            tools: ["edit_lines", "grep", "ls", "read_lines"]
-                .into_iter()
-                .map(|name| (name.into(), all_tools.get(name).unwrap().clone()))
-                .collect(),
+        for name in ["grep", "ls", "read_lines"] {
+            self.tools
+                .insert(name.into(), all_tools.get(name).unwrap().clone());
+        }
+    }
+
+    pub(crate) fn enable_disk_write(&mut self) {
+        let all_tools = all_tools();
+        for name in ["edit_lines"] {
+            self.tools
+                .insert(name.into(), all_tools.get(name).unwrap().clone());
         }
     }
 

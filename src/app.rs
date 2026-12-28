@@ -57,8 +57,8 @@ impl App {
 
     async fn handle_tool_calls(&mut self, tool_calls: &[ToolCall]) -> Result<Vec<ChatMessage>> {
         let mut tool_results = Vec::with_capacity(tool_calls.len());
-        // FIXME: Handle multiple tool calls correctly, while trying to keep the model from just churning through a huge file and getting stuck. Most tools are fast enough that we can just run the tool, then if it would dump too much into context, we can say "returned partial data, pass (some flag) if you really want to think hard for 30 seconds"
-        for call in tool_calls.iter().take(1) {
+        // FIXME: Soft limit on multiple tool calls
+        for call in tool_calls {
             self.write(format!(
                 "Tool call: {} {}\n",
                 call.function.name.as_str(),

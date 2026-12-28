@@ -1,4 +1,4 @@
-use anyhow::{Result, bail};
+use anyhow::Result;
 use clap::Parser;
 use ollama_rs::Ollama;
 use ollama_rs::generation::chat::ChatMessage;
@@ -30,17 +30,23 @@ struct RunCli {
     /// An initial prompt to send before interactive input
     prompt: Option<String>,
 
-    /// Enable planning tools like web fetch and file reading
+    /// Enable web fetch tools. Think hard about opsec. A sufficiently evil AI can exfiltrate data through GET requests alone. A very evil AI can break a lot if `web` and `disk_write` are both enabled.
     #[arg(long)]
-    plan: bool,
+    web: bool,
 
-    /// Enable building tools like file editing. Build and plan cannot both be enabled.
+    /// Enable disk read tools like `grep`, `ls`, `read_lines` needed for the AI to read code or other text files.
     #[arg(long)]
-    build: bool,
+    disk_read: bool,
+
+    /// Enable disk write tools like `edit_lines` needed for code writing. This implicitly enables `disk_read`. I recommend to keep web access OFF if disk writes are on.
+    #[arg(long)]
+    disk_write: bool,
 }
 
 #[derive(clap::Subcommand)]
 enum Command {
+    /// Runs the 'ls' tool for debugging
+    Ls,
     /// Run interactively with stdin and stdout
     Run(RunCli),
     /// Run self-tests using the Ollama API and then exit
@@ -64,10 +70,6 @@ const NO_TOOLS: &str =
     "The user hasn't selected Plan Mode nor Build Mode, so you may not have any tools.";
 
 async fn main_run(cli: RunCli) -> Result<()> {
-    if cli.plan && cli.build {
-        bail!("You must pick build XOR plan, not both");
-    }
-
     let ollama = Ollama::builder()
         .host("http://192.168.1.21")
         .port(11434)
@@ -76,18 +78,22 @@ async fn main_run(cli: RunCli) -> Result<()> {
     let system_prompt = std::fs::read_to_string("reference/README.md")
         .unwrap_or_else(|_| DEFAULT_SYS_PROMPT.to_string());
 
-    let tool_prompt = if cli.plan {
-        "The user has selected Plan Mode, so you can read local files and fetch web pages, but you cannot edit or compile code."
-    } else if cli.build {
-        "The user has selected Build Mode, so you can edit local files, but you cannot fetch web pages nor compile code."
+    let disk_prompt = if cli.disk_write {
+        "You can read and write files in the current directory."
+    } else if cli.disk_read {
+        "You can read files in the current directory."
     } else {
-        NO_TOOLS
+        "Your file access is disabled."
+    };
+    let web_prompt = if cli.web {
+        "You can GET web pages from an allowlist of domains."
+    } else {
+        "Your web access is disabled."
     };
 
-    let history = vec![
-        ChatMessage::system(system_prompt),
-        ChatMessage::system(tool_prompt.into()),
-    ];
+    let history = vec![ChatMessage::system(
+        [system_prompt.as_str(), disk_prompt, web_prompt].join("\n"),
+    )];
 
     let (input_tx, mut input_rx) = mpsc::channel(1);
     let signal_tx = input_tx.clone();
@@ -104,13 +110,17 @@ async fn main_run(cli: RunCli) -> Result<()> {
 
     let state = state::StateMachine::new(history);
 
-    let tools = if cli.plan {
-        tools::ToolSpace::new_plan()
-    } else if cli.build {
-        tools::ToolSpace::new_build()
-    } else {
-        tools::ToolSpace::default()
-    };
+    let mut tools = tools::ToolSpace::default();
+    if cli.web {
+        tools.enable_web();
+    }
+    if cli.disk_read {
+        tools.enable_disk_read();
+    }
+    if cli.disk_write {
+        tools.enable_disk_read();
+        tools.enable_disk_write();
+    }
 
     let mut app = app::App {
         ollama: ollama_api::Api::new(ollama),
@@ -135,6 +145,11 @@ async fn main_run(cli: RunCli) -> Result<()> {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
+        Command::Ls => {
+            let s = tools::ls(tools::LsParams { path: None })?;
+            println!("{s}");
+            Ok(())
+        }
         Command::Run(cli) => main_run(cli).await,
         Command::Test => api_test::run().await,
     }
