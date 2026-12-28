@@ -146,11 +146,7 @@ pub(crate) struct ReadLinesParams {
     include_line_numbers: Option<bool>,
 }
 
-pub(crate) fn read_lines(args: ReadLinesParams) -> Result<String> {
-    let path = args.path.unwrap_or_else(|| ".".to_string());
-    let path: StrictPath = StrictPath::with_boundary(".")?.strict_join(&path)?;
-
-    let s = path.read_to_string()?;
+fn read_lines_string(args: &ReadLinesParams, s: &str) -> Result<String> {
     let lines: Vec<&str> = s.lines().collect();
 
     let start = args.start_line.saturating_sub(1);
@@ -174,6 +170,14 @@ pub(crate) fn read_lines(args: ReadLinesParams) -> Result<String> {
         }
     }
     Ok(output)
+}
+
+pub(crate) fn read_lines(args: &ReadLinesParams) -> Result<String> {
+    let path = args.path.as_deref().unwrap_or(".");
+    let path: StrictPath = StrictPath::with_boundary(".")?.strict_join(&path)?;
+
+    let s = path.read_to_string()?;
+    read_lines_string(args, &s)
 }
 
 fn info<P: Parameters>(name: &str, description: &str) -> ToolInfo {
@@ -268,7 +272,7 @@ impl ToolSpace {
             }
             "read_lines" => {
                 let args = serde_json::from_value(args)?;
-                read_lines(args)
+                read_lines(&args)
             }
             _ => bail!("Impossible invalid tool name {name}, error_935822653"),
         }
