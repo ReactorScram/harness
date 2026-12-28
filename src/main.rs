@@ -71,7 +71,7 @@ const NO_TOOLS: &str =
 
 async fn main_run(cli: RunCli) -> Result<()> {
     let ollama = Ollama::builder()
-        .host("http://192.168.1.21")
+        .host("http://127.0.0.1")
         .port(11434)
         .build();
 

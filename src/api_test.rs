@@ -59,7 +59,7 @@ pub(crate) async fn run() -> Result<()> {
     let timer = Instant::now();
 
     let ollama = Ollama::builder()
-        .host("http://192.168.1.21")
+        .host("http://127.0.0.1")
         .port(11434)
         .build();
     let mut ollama = ollama_api::Api::new(ollama);
