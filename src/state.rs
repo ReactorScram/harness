@@ -1,7 +1,13 @@
 //! Sans-I/O state machine and logic
+//!
+//! Mostly for gathering response chunks into a full response and then storing that into history
 
-use ollama_rs::generation::{chat::ChatMessage, tools::ToolCall};
+use ollama_rs::generation::{
+    chat::{ChatMessage, ChatMessageResponse},
+    tools::ToolCall,
+};
 
+#[derive(Default)]
 pub(crate) struct PartialResponse {
     pub(crate) content: String,
     pub(crate) thinking: String,
@@ -53,17 +59,29 @@ impl PartialResponse {
 pub(crate) struct StateMachine {
     pub(crate) history: Vec<ChatMessage>,
     pub(crate) output_buf: Vec<String>,
-    pub(crate) partial_resp: Option<PartialResponse>,
+    partial_resp: PartialResponse,
 }
 
 impl StateMachine {
-    pub(crate) fn cancel_generation(&mut self) {
-        let Some(response) = self.partial_resp.take() else {
-            eprintln!("error_666834826, Can't cancel if we're not generating");
-            return;
-        };
-        if let Some(msg) = response.close() {
+    pub(crate) fn new(history: Vec<ChatMessage>) -> Self {
+        Self {
+            history,
+            output_buf: Default::default(),
+            partial_resp: Default::default(),
+        }
+    }
+
+    pub(crate) fn end_generation(&mut self) -> Option<&ChatMessage> {
+        let msg = std::mem::take(&mut self.partial_resp).close();
+        if let Some(msg) = msg {
             self.history.push(msg);
         }
+        self.history.last()
+    }
+
+    pub(crate) fn handle_response(&mut self, mut msg: ChatMessageResponse) -> Option<&ChatMessage> {
+        let is_done = msg.done_reason.is_some();
+        self.partial_resp.push(&mut msg.message);
+        if is_done { self.end_generation() } else { None }
     }
 }

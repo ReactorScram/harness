@@ -1,12 +1,10 @@
 //! I/O shell for the harness
+//!
+//! Only used for interactive mode
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, ensure};
+use ollama_rs::generation::chat::{ChatMessage, ChatMessageResponse};
 use ollama_rs::generation::tools::ToolCall;
-use ollama_rs::generation::{
-    chat::{ChatMessage, ChatMessageResponse, request::ChatMessageRequest},
-    parameters::{KeepAlive, ThinkType, TimeUnit},
-};
-use ollama_rs::models::ModelOptions;
 use std::ops::ControlFlow;
 use tokio::{
     io::{self, AsyncWriteExt as _},
@@ -15,44 +13,32 @@ use tokio::{
 
 use crate::state;
 
-const MODEL: &str = "qwen4:35b-a3b";
+pub(crate) enum Input {
+    /// Ctrl-C
+    Interrupt,
+    Stdin(String),
+}
 
 /// I/O shell for the harness
 pub(crate) struct App {
     pub(crate) ollama: crate::ollama_api::Api,
-    pub(crate) stdin_rx: mpsc::Receiver<String>,
-    pub(crate) sig_rx: mpsc::Receiver<()>,
     pub(crate) state: state::StateMachine,
     pub(crate) stdout: io::Stdout,
     pub(crate) tools: crate::tools::ToolSpace,
 }
 
 impl App {
+    fn assistant_is_working(&self) -> bool {
+        !self.ollama.is_idle()
+    }
+
     fn start_generating(&mut self) -> Result<()> {
-        if self.state.partial_resp.is_some() {
+        if self.assistant_is_working() {
             return Ok(());
         }
 
-        let opts = ModelOptions::default().num_ctx(16_384).seed(36100525);
-
-        let mut req = ChatMessageRequest::new(MODEL.to_string(), self.state.history.clone())
-            .keep_alive(KeepAlive::Until {
-                time: 12,
-                unit: TimeUnit::Hours,
-            })
-            .options(opts)
-            .think(ThinkType::False);
-
-        req.tools = self.tools.tool_list();
-
-        self.ollama.request(req)?;
-        let pr = state::PartialResponse {
-            content: Default::default(),
-            thinking: Default::default(),
-            tool_calls: Default::default(),
-        };
-
-        self.state.partial_resp = Some(pr);
+        self.ollama
+            .request_complex(self.state.history.clone(), self.tools.tool_list())?;
         Ok(())
     }
 
@@ -71,6 +57,7 @@ impl App {
 
     async fn handle_tool_calls(&mut self, tool_calls: &[ToolCall]) -> Result<Vec<ChatMessage>> {
         let mut tool_results = Vec::with_capacity(tool_calls.len());
+        // FIXME: Handle multiple tool calls correctly, while trying to keep the model from just churning through a huge file and getting stuck. Most tools are fast enough that we can just run the tool, then if it would dump too much into context, we can say "returned partial data, pass (some flag) if you really want to think hard for 30 seconds"
         for call in tool_calls.iter().take(1) {
             self.write(format!(
                 "Tool call: {} {}\n",
@@ -83,33 +70,39 @@ impl App {
         Ok(tool_results)
     }
 
-    async fn handle_response(&mut self, resp: ChatMessageResponse) -> Result<()> {
-        let Some(partial) = self.state.partial_resp.as_mut() else {
-            bail!("Logic error: got a ChatMessageResponse outside of a response");
+    async fn handle_response(&mut self, resp: Option<ChatMessageResponse>) -> Result<()> {
+        let Some(resp) = resp else {
+            return Ok(());
         };
-        let mut msg = resp.message;
-        let content_was_empty = partial.content.is_empty();
-        partial.push(&mut msg);
 
-        if let Some(thought) = msg.thinking {
-            self.write(thought);
+        if let Some(thought) = resp.message.thinking.as_deref() {
+            self.write(thought.to_string());
         }
-        if !msg.content.is_empty() {
-            if content_was_empty {
-                self.write("".to_string());
-            }
-            self.write(msg.content.clone());
+        if !resp.message.content.is_empty() {
+            self.write(resp.message.content.clone());
         }
 
-        if resp.done_reason.is_some() {
+        let finished_msg = self.state.handle_response(resp);
+        if let Some(msg) = finished_msg {
+            ensure!(self.ollama.is_idle());
+
+            let tool_calls = msg.tool_calls.clone();
             self.write("\n".to_string());
-        }
+            let mut tool_results = self.handle_tool_calls(&tool_calls).await?;
+            let any_tool_calls = !tool_results.is_empty();
+            self.state.history.append(&mut tool_results);
 
+            if any_tool_calls {
+                self.start_generating()?;
+            }
+            self.pump_stdout().await?;
+        }
         Ok(())
     }
 
     pub(crate) fn handle_stdin(&mut self, line: String) -> Result<()> {
-        if self.state.partial_resp.is_some() {
+        if self.assistant_is_working() {
+            // Ignore stdin during assistant turn
             return Ok(());
         }
         let line = line.trim_end();
@@ -129,60 +122,50 @@ impl App {
         Ok(())
     }
 
-    pub(crate) async fn step(&mut self) -> Result<ControlFlow<(), ()>> {
+    fn handle_input(&mut self, input: Input) -> Result<ControlFlow<(), ()>> {
+        match input {
+            Input::Interrupt => {
+                let was_idle = self.ollama.is_idle();
+                self.cancel_generation()?;
+                if was_idle {
+                    Ok(ControlFlow::Break(()))
+                } else {
+                    Ok(ControlFlow::Continue(()))
+                }
+            }
+            Input::Stdin(line) => {
+                self.handle_stdin(line)?;
+                Ok(ControlFlow::Continue(()))
+            }
+        }
+    }
+
+    pub(crate) async fn step(
+        &mut self,
+        input_rx: &mut mpsc::Receiver<Input>,
+    ) -> Result<ControlFlow<(), ()>> {
         if self.ollama.is_idle() {
             self.write("\n> ".to_string());
         }
         self.pump_stdout().await?;
 
-        tokio::select!(
-            line = self.stdin_rx.recv() => {
-                let line = line.context("stdin ran dry somehow")?;
-                self.handle_stdin(line)?;
-            },
-            ev = self.ollama.event() => {
-                let ev = ev?;
-                let Some(chunk) = ev else {
-                    self.assistant_stream_finished().await?;
-                    self.pump_stdout().await?;
-                    return Ok(ControlFlow::Continue(()));
-                };
-                let chunk = chunk?;
-
-                self.handle_response(chunk).await?;
-            },
-            _ = self.sig_rx.recv() => {
-                if self.ollama.is_idle() {
-                    return Ok(ControlFlow::Break(()));
-                }
-                self.cancel_generation();
-            }
-        );
-        Ok(ControlFlow::Continue(()))
-    }
-
-    async fn assistant_stream_finished(&mut self) -> Result<()> {
-        let Some(resp) = self.state.partial_resp.take() else {
-            eprintln!("error_412143621, Can't stop if we're not streaming");
-            return Ok(());
-        };
-        let Some(msg) = resp.close() else {
-            return Ok(());
-        };
-        let mut tool_results = self.handle_tool_calls(&msg.tool_calls).await?;
-        let any_tool_calls = !tool_results.is_empty();
-        self.state.history.push(msg);
-        self.state.history.append(&mut tool_results);
-
-        if any_tool_calls {
-            self.start_generating()?;
+        if self.ollama.is_idle() {
+            let input = input_rx.recv().await;
+            self.handle_input(input.context("Input channel ran dry")?)
+        } else {
+            tokio::select!(
+                ev = self.ollama.next() => {
+                    self.handle_response(ev?).await?;
+                    Ok(ControlFlow::Continue(()))
+                },
+                input = input_rx.recv() => self.handle_input(input.context("Input channel ran dry")?)
+            )
         }
-
-        Ok(())
     }
 
-    fn cancel_generation(&mut self) {
+    fn cancel_generation(&mut self) -> Result<()> {
+        self.state.end_generation();
         self.ollama.cancel();
-        self.state.cancel_generation();
+        Ok(())
     }
 }

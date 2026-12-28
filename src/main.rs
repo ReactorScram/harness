@@ -9,18 +9,19 @@ use tokio::{
     sync::mpsc,
 };
 
+mod api_test;
 mod app;
 mod ollama_api;
 mod state;
 mod tools;
 
-fn pump_stdin(tx: mpsc::Sender<String>) -> Result<()> {
+fn pump_stdin(tx: mpsc::Sender<app::Input>) -> Result<()> {
     let mut stdin = std::io::BufReader::new(std::io::stdin());
 
     loop {
         let mut line = String::default();
         stdin.read_line(&mut line)?;
-        tx.blocking_send(line)?;
+        tx.blocking_send(app::Input::Stdin(line))?;
     }
 }
 
@@ -88,23 +89,20 @@ async fn main_run(cli: RunCli) -> Result<()> {
         ChatMessage::system(tool_prompt.into()),
     ];
 
-    let (tx, stdin_rx) = mpsc::channel(1);
-    let _stdin_thread = std::thread::spawn(move || pump_stdin(tx));
+    let (input_tx, mut input_rx) = mpsc::channel(1);
+    let signal_tx = input_tx.clone();
 
-    let (tx, sig_rx) = mpsc::channel(1);
+    let _stdin_thread = std::thread::spawn(move || pump_stdin(input_tx));
+
     let _ctrl_c_task: tokio::task::JoinHandle<Result<(), anyhow::Error>> =
         tokio::task::spawn(async move {
             loop {
                 tokio::signal::ctrl_c().await?;
-                let _ = tx.try_send(());
+                let _ = signal_tx.try_send(app::Input::Interrupt);
             }
         });
 
-    let state = state::StateMachine {
-        history,
-        output_buf: vec![],
-        partial_resp: None,
-    };
+    let state = state::StateMachine::new(history);
 
     let tools = tools::ToolSpace {
         enable_plan: cli.plan,
@@ -114,8 +112,6 @@ async fn main_run(cli: RunCli) -> Result<()> {
     let mut app = app::App {
         ollama: ollama_api::Api::new(ollama),
         state,
-        stdin_rx,
-        sig_rx,
         stdout: io::stdout(),
         tools,
     };
@@ -124,30 +120,10 @@ async fn main_run(cli: RunCli) -> Result<()> {
         app.handle_stdin(prompt)?;
     }
 
-    while let ControlFlow::Continue(_) = app.step().await? {}
+    while let ControlFlow::Continue(_) = app.step(&mut input_rx).await? {}
 
     // Optional: clean-up
     println!();
-
-    Ok(())
-}
-
-async fn main_test() -> Result<()> {
-    let ollama = Ollama::builder()
-        .host("http://192.168.1.21")
-        .port(11434)
-        .build();
-
-    let history = vec![
-        ChatMessage::system(DEFAULT_SYS_PROMPT.into()),
-        ChatMessage::system(NO_TOOLS.into()),
-    ];
-
-    let state = state::StateMachine {
-        history,
-        output_buf: vec![],
-        partial_resp: None,
-    };
 
     Ok(())
 }
@@ -157,6 +133,6 @@ async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
         Command::Run(cli) => main_run(cli).await,
-        Command::Test => main_test().await,
+        Command::Test => api_test::run().await,
     }
 }
