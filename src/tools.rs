@@ -1,13 +1,15 @@
 //! Tools for the LLM to use
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use base64::Engine;
 use ollama_rs::generation::{
     chat::ChatMessage,
+    images::Image,
     tools::{Parameters, ToolCall, ToolInfo},
 };
-use std::cmp::Ord as _;
 use std::collections::BTreeMap;
 use std::time::Duration;
+use std::{cmp::Ord as _, io::Read as _};
 use strict_path::StrictPath;
 
 pub(crate) mod ls;
@@ -55,11 +57,37 @@ fn edit_lines_string(s: &str, args: &EditLinesParams) -> Result<String> {
     Ok(output)
 }
 
+/// Reads up to a maximum numbers of bytes from a file into RAM
+fn read_bytes_limited(path: &str, limit: usize) -> Result<(StrictPath, Vec<u8>)> {
+    let path: StrictPath = StrictPath::with_boundary(".")?.strict_join(path)?;
+    // There's a risk of TOCTOU here, so this is not the only size check.
+    let len = path.metadata()?.len();
+    if len > limit as u64 {
+        bail!("File is too big: {len} > {limit}");
+    }
+    let mut f = path.open_file()?;
+    let mut output = vec![];
+
+    let block_size = 65_536;
+
+    loop {
+        let bytes_remaining = std::cmp::min(limit - output.len(), block_size);
+        if bytes_remaining == 0 {
+            break;
+        }
+        let mut buf = vec![0u8; bytes_remaining];
+        let num_bytes = f.read(&mut buf)?;
+        buf.shrink_to(num_bytes);
+        output.append(&mut buf);
+    }
+
+    Ok((path, output))
+}
+
 /// Reads a UTF-8 file and returns the StrictPath in case you need to write it back
 fn read_file(path: &str) -> Result<(StrictPath, String)> {
-    let path: StrictPath = StrictPath::with_boundary(".")?.strict_join(path)?;
-
-    let s = path.read_to_string()?;
+    let (path, bytes) = read_bytes_limited(path, 2 * 1024 * 1024)?;
+    let s = String::from_utf8(bytes)?;
     Ok((path, s))
 }
 
@@ -174,9 +202,25 @@ fn read_lines_string(args: &ReadParams, s: &str) -> Result<String> {
     Ok(output)
 }
 
-pub(crate) fn read(args: &ReadParams) -> Result<String> {
-    let (_path, s) = read_file(&args.path)?;
-    read_lines_string(args, &s)
+pub(crate) fn read(args: &ReadParams) -> Result<ChatMessage> {
+    let path = &args.path;
+    let file_is_probably_image = path.ends_with(".jpg")
+        || path.ends_with(".jpeg")
+        || path.ends_with(".bmp")
+        || path.ends_with(".png")
+        || path.ends_with(".gif")
+        || path.ends_with(".webp")
+        || path.ends_with(".avif");
+
+    if file_is_probably_image {
+        let (_, bytes) = read_bytes_limited(path, 4 * 1024 * 1024)?;
+        let b64 = base64::prelude::BASE64_STANDARD.encode(&bytes);
+        Ok(ChatMessage::tool("Image".to_string()).add_image(Image::from_base64(b64)))
+    } else {
+        let (_path, s) = read_file(&args.path)?;
+        let output = read_lines_string(args, &s)?;
+        Ok(ChatMessage::tool(output))
+    }
 }
 
 fn info<P: Parameters>(name: &str, description: &str) -> ToolInfo {
@@ -210,7 +254,7 @@ fn all_tools() -> BTreeMap<String, ToolInfo> {
         info::<FetchParams>("fetch", "Web fetch"),
         info::<GrepParams>("grep", "Searches a single file using Rust's regex crate"),
         info::<ls::Params>("ls", "List dir entries"),
-        info::<ReadParams>("read", "Reads a file. Images are sent as images, UTF-8 text is capped to 30 lines, or you can read slices of lines."),
+        info::<ReadParams>("read", "Reads a file. Images up to 4 MiB are sent as images, UTF-8 text is capped to 30 lines, or you can read slices of lines."),
     ]
     .into_iter()
     .map(|i| (i.function.name.clone(), i))
@@ -247,27 +291,27 @@ impl ToolSpace {
         // FIXME: Store into blob storage and return a key here
     }
 
-    async fn dispatch_tool(&mut self, name: &str, args: serde_json::Value) -> Result<String> {
+    async fn dispatch_tool(&mut self, name: &str, args: serde_json::Value) -> Result<ChatMessage> {
         if !self.tools.contains_key(name) {
             bail!("Tool {name} does not exist or is not allowed in current mode, error_752878880");
         }
         match name {
             "edit_lines" => {
                 let args = serde_json::from_value(args)?;
-                edit_lines(&args)
+                Ok(ChatMessage::tool(edit_lines(&args)?))
             }
             "fetch" => {
                 let args = serde_json::from_value(args)?;
-                self.fetch(args).await
+                Ok(ChatMessage::tool(self.fetch(args).await?))
             }
             "grep" => {
                 // FIXME: Disable common tools if no mode is enabled
                 let args = serde_json::from_value(args)?;
-                grep(&args)
+                Ok(ChatMessage::tool(grep(&args)?))
             }
             "ls" => {
                 let args = serde_json::from_value(args)?;
-                ls::call(args)
+                Ok(ChatMessage::tool(ls::call(args)?))
             }
             "read" => {
                 let args = serde_json::from_value(args)?;
@@ -287,13 +331,11 @@ impl ToolSpace {
         let args = call.function.arguments.clone();
 
         let result = self.dispatch_tool(name, args).await;
-        let s = match result {
+        let msg = match result {
             Ok(s) => s,
-            Err(e) => e.to_string(),
+            Err(e) => ChatMessage::tool(e.to_string()),
         };
-        let msg = ChatMessage::tool(s)
-            .with_tool_call_id(id)
-            .with_tool_name(name);
+        let msg = msg.with_tool_call_id(id).with_tool_name(name);
         Ok(msg)
     }
 }
@@ -318,7 +360,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(output, "7:[dependencies]\n");
+        assert_eq!(output.content, "7:[dependencies]\n");
 
         let output = space
             .dispatch_tool(
@@ -331,7 +373,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(output, "[package]\n");
+        assert_eq!(output.content, "[package]\n");
     }
 
     #[test]

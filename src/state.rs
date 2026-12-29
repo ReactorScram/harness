@@ -15,6 +15,10 @@ pub(crate) struct PartialResponse {
 }
 
 impl PartialResponse {
+    fn is_empty(&self) -> bool {
+        self.content.is_empty() && self.thinking.is_empty() && self.tool_calls.is_empty()
+    }
+
     pub(crate) fn close(self) -> Option<ChatMessage> {
         let Self {
             content,
@@ -72,6 +76,14 @@ impl StateMachine {
     }
 
     pub(crate) fn end_generation(&mut self) -> Option<&ChatMessage> {
+        if self.partial_resp.is_empty() {
+            eprintln!(
+                "(Experimental: Removing the last message from history because generation was canceled before any response chunks came back)"
+            );
+            self.history.pop();
+            return None;
+        }
+
         let msg = std::mem::take(&mut self.partial_resp).close();
         if let Some(msg) = msg {
             self.history.push(msg);

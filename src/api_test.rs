@@ -87,7 +87,7 @@ pub(crate) async fn run(cli: Cli) -> Result<()> {
         timer,
     };
 
-    let img_msg = ChatMessage::user("What's in this image? Just the facts, no speculation.".into()).add_image(Image::from_base64(r#"UklGRtQAAABXRUJQVlA4TMgAAAAvV4AHABcw//M///MfKAXHjSTHzeqW9r85EBuFz//Fycfwk1EQfAmbJilakBOI6P8E0LH1w8wWlJ1FW0ldUCaypJqpZsFKIalxJDZlYpe1BVeXSha3jHj9Jhc0Sxqy4LJgpZCUM3ZM7IKtoS24ulSywkfZWSF+1Yg07rM3ngLCcIKc0PjhAX9HqcHggTMa/IQBAxrIQyqGHfxpqBggXh6NUA6po82Ku9Sh5O8CP1TcDzVsDf4IvvDA4NHUeaD57TGcIPRA86j5dw=="#));
+    let img_msg = ChatMessage::tool("What's in this image? Just the facts, no speculation.".into()).add_image(Image::from_base64(r#"UklGRtQAAABXRUJQVlA4TMgAAAAvV4AHABcw//M///MfKAXHjSTHzeqW9r85EBuFz//Fycfwk1EQfAmbJilakBOI6P8E0LH1w8wWlJ1FW0ldUCaypJqpZsFKIalxJDZlYpe1BVeXSha3jHj9Jhc0Sxqy4LJgpZCUM3ZM7IKtoS24ulSywkfZWSF+1Yg07rM3ngLCcIKc0PjhAX9HqcHggTMa/IQBAxrIQyqGHfxpqBggXh6NUA6po82Ku9Sh5O8CP1TcDzVsDf4IvvDA4NHUeaD57TGcIPRA86j5dw=="#));
 
     app.state.history = vec![
         ChatMessage::system(
