@@ -77,7 +77,10 @@ fn read_bytes_limited(path: &str, limit: usize) -> Result<(StrictPath, Vec<u8>)>
         }
         let mut buf = vec![0u8; bytes_remaining];
         let num_bytes = f.read(&mut buf)?;
-        buf.shrink_to(num_bytes);
+        if num_bytes == 0 {
+            break;
+        }
+        buf.resize(num_bytes, 0);
         output.append(&mut buf);
     }
 
@@ -444,6 +447,14 @@ mod tests {
         let actual = edit_lines_string(input, &args).unwrap();
         let expected = "line 1\nline 2\nline 3\n";
 
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_read_bytes() {
+        let path = "Cargo.toml";
+        let expected = std::fs::read(path).unwrap();
+        let (_, actual) = read_bytes_limited(path, 65_536).unwrap();
         assert_eq!(actual, expected);
     }
 }
