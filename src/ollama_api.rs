@@ -36,35 +36,46 @@ impl State {
         matches!(self, Self::Idle)
     }
 
+    async fn event_requesting(&mut self) -> Result<Option<ChatMessageResponse>> {
+        let Self::Requesting { rx, start_time } = self else {
+            bail!("error_818758445");
+        };
+        let x = rx.await??;
+        dbg!(start_time.elapsed());
+        *self = Self::Responding(x);
+        // dumb little hack
+        match self {
+            Self::Responding(stream) => Ok(stream.next().await.transpose()?),
+            _ => bail!(
+                "error_561529614, impossible, set state to Responding but then it wasn't Responding"
+            ),
+        }
+    }
+
+    async fn event_responding(&mut self) -> Result<Option<ChatMessageResponse>> {
+        // Goofy way of satisfying the borrow checker
+        let Self::Responding(stream) = self else {
+            bail!("error_682039592");
+        };
+        let chunk = stream.next().await;
+        let chunk = chunk.transpose()?;
+
+        match &chunk {
+            Some(chunk) => {
+                if chunk.done_reason.is_some() {
+                    *self = Self::Idle;
+                }
+            }
+            None => *self = Self::Idle,
+        }
+        Ok(chunk)
+    }
+
     async fn event(&mut self) -> Result<Option<ChatMessageResponse>> {
         match self {
             Self::Idle => Ok(None),
-            Self::Requesting { rx, start_time } => {
-                let x = rx.await??;
-                dbg!(start_time.elapsed());
-                *self = Self::Responding(x);
-                // dumb little hack
-                match self {
-                    Self::Responding(stream) => Ok(stream.next().await.transpose()?),
-                    _ => bail!(
-                        "error_561529614, impossible, set state to Responding but then it wasn't Responding"
-                    ),
-                }
-            }
-            Self::Responding(stream) => {
-                let chunk = stream.next().await;
-                let chunk = chunk.transpose()?;
-
-                match &chunk {
-                    Some(chunk) => {
-                        if chunk.done_reason.is_some() {
-                            *self = Self::Idle;
-                        }
-                    }
-                    None => *self = Self::Idle,
-                }
-                Ok(chunk)
-            }
+            Self::Requesting { .. } => self.event_requesting().await,
+            Self::Responding(_) => self.event_responding().await,
         }
     }
 }
