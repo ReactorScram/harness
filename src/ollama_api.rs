@@ -166,12 +166,11 @@ impl Api {
         Ok(ttfb_estimate)
     }
 
-    /// Sets the correct model options and everything for you
-    pub(crate) fn request_complex(
-        &mut self,
+    pub(crate) fn build_request(
+        &self,
         history: Vec<ChatMessage>,
         tools: Vec<ToolInfo>,
-    ) -> Result<Duration> {
+    ) -> ChatMessageRequest {
         let opts = ModelOptions::default().num_ctx(self.num_ctx);
         let opts = if let Some(seed) = self.seed {
             opts.seed(seed)
@@ -179,15 +178,23 @@ impl Api {
             opts
         };
 
-        let req = ChatMessageRequest::new(MODEL.to_string(), history)
+        ChatMessageRequest::new(MODEL.to_string(), history)
             .keep_alive(KeepAlive::Until {
                 time: 2,
                 unit: TimeUnit::Hours,
             })
             .options(opts)
             .think(ThinkType::False)
-            .tools(tools);
-        self.request(req)
+            .tools(tools)
+    }
+
+    /// Sets the correct model options and everything for you
+    pub(crate) fn request_complex(
+        &mut self,
+        history: Vec<ChatMessage>,
+        tools: Vec<ToolInfo>,
+    ) -> Result<Duration> {
+        self.request(self.build_request(history, tools))
     }
 
     /// Waits for any event - HTTP status, response chunk, error, etc.

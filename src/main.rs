@@ -58,7 +58,7 @@ enum Command {
     /// Run interactively with stdin and stdout
     Run(RunCli),
     /// Run self-tests using the Ollama API and then exit
-    Test,
+    Test(api_test::Cli),
 }
 
 #[derive(Parser)]
@@ -72,7 +72,7 @@ struct Cli {
     cmd: Command,
 }
 
-const DEFAULT_SYS_PROMPT: &str = "You are a helpful assistant using the qwen4 model in 'scram_harness' with 16k token context. (About 600 lines of code)";
+const DEFAULT_SYS_PROMPT: &str = "You are a helpful assistant using the qwen4 model in 'scram_harness' with 16k token context. (About 600 lines of code) You are running on slow CPU inference, so keep thoughts short and take one small step at a time with the human in the loop.";
 
 async fn main_run(cli: RunCli) -> Result<()> {
     let ollama = Ollama::builder()
@@ -159,6 +159,6 @@ async fn main() -> Result<()> {
             Ok(())
         }
         Command::Run(cli) => main_run(cli).await,
-        Command::Test => api_test::run().await,
+        Command::Test(cli) => api_test::run(cli).await,
     }
 }

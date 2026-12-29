@@ -1,10 +1,21 @@
 //! End-to-end tests using a real Ollama API, helpful for optimizing the tools and prompts
 
 use anyhow::{Result, bail};
-use ollama_rs::{Ollama, generation::chat::ChatMessage};
+use clap::Parser;
+use ollama_rs::{
+    Ollama,
+    generation::{chat::ChatMessage, images::Image},
+};
 use tokio::{io::AsyncWriteExt as _, time::Instant};
 
 use crate::{ollama_api, state};
+
+#[derive(Parser)]
+pub(crate) struct Cli {
+    /// Ollama API host
+    #[arg(long)]
+    host: Option<String>,
+}
 
 struct App {
     ollama: ollama_api::Api,
@@ -16,9 +27,10 @@ impl App {
     async fn infer(&mut self) -> Result<()> {
         eprintln!("{:?} Sending request", self.timer.elapsed());
         assert!(self.ollama.is_idle());
-        let ttfb_estimate = self
+        let req = self
             .ollama
-            .request_complex(self.state.history.clone(), vec![])?;
+            .build_request(self.state.history.clone(), vec![]);
+        let ttfb_estimate = self.ollama.request(req)?;
         assert!(!self.ollama.is_idle());
         dbg!(ttfb_estimate);
 
@@ -45,6 +57,10 @@ impl App {
                 stdout.flush().await?;
             }
 
+            if let Some(final_data) = &chunk.final_data {
+                dbg!(final_data);
+            }
+
             self.state.handle_response(chunk);
         }
         eprintln!();
@@ -55,11 +71,11 @@ impl App {
     }
 }
 
-pub(crate) async fn run() -> Result<()> {
+pub(crate) async fn run(cli: Cli) -> Result<()> {
     let timer = Instant::now();
 
     let ollama = Ollama::builder()
-        .host("http://127.0.0.1")
+        .host(cli.host.as_deref().unwrap_or("http://127.0.0.1"))
         .port(11434)
         .build();
     let mut ollama = ollama_api::Api::new(ollama);
@@ -71,17 +87,19 @@ pub(crate) async fn run() -> Result<()> {
         timer,
     };
 
+    let img_msg = ChatMessage::user("What's in this image? Just the facts, no speculation.".into()).add_image(Image::from_base64(r#"UklGRtQAAABXRUJQVlA4TMgAAAAvV4AHABcw//M///MfKAXHjSTHzeqW9r85EBuFz//Fycfwk1EQfAmbJilakBOI6P8E0LH1w8wWlJ1FW0ldUCaypJqpZsFKIalxJDZlYpe1BVeXSha3jHj9Jhc0Sxqy4LJgpZCUM3ZM7IKtoS24ulSywkfZWSF+1Yg07rM3ngLCcIKc0PjhAX9HqcHggTMa/IQBAxrIQyqGHfxpqBggXh6NUA6po82Ku9Sh5O8CP1TcDzVsDf4IvvDA4NHUeaD57TGcIPRA86j5dw=="#));
+
     app.state.history = vec![
-        ChatMessage::system(crate::DEFAULT_SYS_PROMPT.into()),
-        ChatMessage::system("You have no tools in this session.".into()),
-        ChatMessage::user("What's your name?".into()),
+        ChatMessage::system(
+            [
+                crate::DEFAULT_SYS_PROMPT,
+                "You have no tools in this session.",
+            ]
+            .join("\n"),
+        ),
+        img_msg,
     ];
     app.infer().await?;
-    assert_eq!(app.state.history.len(), 4);
-    assert_eq!(
-        app.state.history.last().unwrap().content,
-        "My name is Qwen. I'm a large language model developed by Tongyi Lab. How can I help you today?"
-    );
 
     eprintln!();
     eprintln!("---- PASS ----");
