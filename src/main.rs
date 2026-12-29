@@ -51,10 +51,17 @@ struct RunCli {
     sys_prompt_path: Option<String>,
 }
 
+#[derive(Parser)]
+struct LsCli {
+    #[arg(long)]
+    after: Option<String>,
+    path: Option<String>,
+}
+
 #[derive(clap::Subcommand)]
 enum Command {
     /// Runs the 'ls' tool for debugging
-    Ls,
+    Ls(LsCli),
     /// Run interactively with stdin and stdout
     Run(RunCli),
     /// Run self-tests using the Ollama API and then exit
@@ -153,8 +160,11 @@ async fn main_run(cli: RunCli) -> Result<()> {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.cmd {
-        Command::Ls => {
-            let s = tools::ls::call(tools::ls::Params { path: None })?;
+        Command::Ls(cli) => {
+            let s = tools::ls::call(tools::ls::Params {
+                after: cli.after,
+                path: cli.path,
+            })?;
             println!("{s}");
             Ok(())
         }

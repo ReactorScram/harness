@@ -1,6 +1,6 @@
 //! A very fancy `ls` dir listing tool for LLMs to enjoy
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use std::cmp::{Ord as _, min};
 use std::io::Read as _;
 use std::os::unix::fs::MetadataExt;
@@ -9,6 +9,8 @@ use strict_path::StrictPath;
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct Params {
     pub(crate) path: Option<String>,
+    /// Start results after this filename, lexicographically, for cursor pagination
+    pub(crate) after: Option<String>,
 }
 
 fn first_line_with_limit(s: &str, max: usize) -> &str {
@@ -18,10 +20,7 @@ fn first_line_with_limit(s: &str, max: usize) -> &str {
 
 fn fancy_info(buf: &[u8]) -> (String, String) {
     let Ok(s) = str::from_utf8(buf) else {
-        // Non-UTF-8 path
-        let buf = &buf[0..min(80, buf.len())];
-        let preview = String::from_utf8_lossy(buf);
-        return ("(Not UTF-8)".to_string(), preview.to_string());
+        return ("(Not UTF-8)".to_string(), "(Not UTF-8)".to_string());
     };
     let lines = s.chars().filter(|c| *c == '\n').count().to_string();
     let preview = first_line_with_limit(s, 80).to_string();
@@ -56,7 +55,7 @@ fn entry_info(entry: &StrictPath, preview: bool) -> Result<String> {
         let dir = entry.strict_read_dir()?;
         let mut entry_names = Vec::with_capacity(4);
         let mut entry_count = 0;
-        // FIXME: Sort entries here
+        // FIXME: Sort subdir entries here, no rush
         for (i, entry) in dir.enumerate() {
             let entry = entry?;
             if i < 4 {
@@ -93,23 +92,46 @@ pub(crate) fn call(args: Params) -> Result<String> {
     let dir = path.strict_read_dir()?;
 
     let max_previews = 20;
-    let max_entries = 100;
+    let max_entries = 40;
 
     let mut entries = vec![];
     for path in dir {
         let path = path?;
         entries.push(path);
-        if entries.len() >= max_entries {
-            bail!(
-                "Too many entries in this dir, ask ReactorScram to implement directory paging somehow!"
-            );
-        }
     }
     entries.sort_by(|a, b| {
         (a.is_file(), a.strictpath_file_name()).cmp(&(b.is_file(), b.strictpath_file_name()))
     });
 
-    let mut output = "name    size    lines/entries    preview\n----\n".to_string();
+    let start_idx = if let Some(after) = args.after {
+        let pivot = entries.binary_search_by(|entry| {
+            entry
+                .strictpath_file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .cmp(&after)
+        });
+        match pivot {
+            // If we got an exact match, start after it
+            Ok(i) => i + 1,
+            // If we got no match, start where it would have been
+            Err(i) => i,
+        }
+    } else {
+        0
+    };
+    let entries = &entries[start_idx..];
+
+    let mut output = String::new();
+    let entries = if entries.len() > max_entries {
+        output.push_str(&format!("// Showing {max_entries} of {}\n", entries.len()));
+        &entries[0..max_entries]
+    } else {
+        &entries
+    };
+
+    output.push_str("name    size    lines/entries    preview\n----\n");
 
     let preview_cutoff = min(max_previews, entries.len());
 

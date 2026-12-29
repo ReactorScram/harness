@@ -138,21 +138,21 @@ fn grep(args: &GrepParams) -> Result<String> {
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
-pub(crate) struct ReadLinesParams {
+pub(crate) struct ReadParams {
     path: String,
     /// 1-indexed line to start at
-    start_line: u32,
+    start_line: Option<u32>,
     /// Number of lines to return.
-    count: u32,
+    count: Option<u32>,
     /// Defaults to false
     include_line_numbers: Option<bool>,
 }
 
-fn read_lines_string(args: &ReadLinesParams, s: &str) -> Result<String> {
+fn read_lines_string(args: &ReadParams, s: &str) -> Result<String> {
     let lines: Vec<&str> = s.lines().collect();
 
-    let start = args.start_line.saturating_sub(1);
-    let end = ((start + args.count) as usize).min(lines.len());
+    let start = args.start_line.unwrap_or(1).saturating_sub(1);
+    let end = ((start + args.count.unwrap_or(20)) as usize).min(lines.len());
     let slice = &lines[start as usize..end];
 
     let mut output = String::new();
@@ -174,7 +174,7 @@ fn read_lines_string(args: &ReadLinesParams, s: &str) -> Result<String> {
     Ok(output)
 }
 
-pub(crate) fn read_lines(args: &ReadLinesParams) -> Result<String> {
+pub(crate) fn read(args: &ReadParams) -> Result<String> {
     let (_path, s) = read_file(&args.path)?;
     read_lines_string(args, &s)
 }
@@ -210,7 +210,7 @@ fn all_tools() -> BTreeMap<String, ToolInfo> {
         info::<FetchParams>("fetch", "Web fetch"),
         info::<GrepParams>("grep", "Searches a single file using Rust's regex crate"),
         info::<ls::Params>("ls", "List dir entries"),
-        info::<ReadLinesParams>("read_lines", "Reads a line-indexed slice of a UTF-8 file"),
+        info::<ReadParams>("read", "Reads a file. Images are sent as images, UTF-8 text is capped to 30 lines, or you can read slices of lines."),
     ]
     .into_iter()
     .map(|i| (i.function.name.clone(), i))
@@ -228,7 +228,7 @@ impl ToolSpace {
 
     pub(crate) fn enable_disk_read(&mut self) {
         let all_tools = all_tools();
-        for name in ["grep", "ls", "read_lines"] {
+        for name in ["grep", "ls", "read"] {
             self.tools
                 .insert(name.into(), all_tools.get(name).unwrap().clone());
         }
@@ -269,9 +269,9 @@ impl ToolSpace {
                 let args = serde_json::from_value(args)?;
                 ls::call(args)
             }
-            "read_lines" => {
+            "read" => {
                 let args = serde_json::from_value(args)?;
-                read_lines(&args)
+                read(&args)
             }
             _ => bail!("Impossible invalid tool name {name}, error_935822653"),
         }
@@ -322,7 +322,7 @@ mod tests {
 
         let output = space
             .dispatch_tool(
-                "read_lines",
+                "read",
                 json! {{
                     "path": "Cargo.toml",
                     "start_line": 1,
@@ -336,7 +336,14 @@ mod tests {
 
     #[test]
     fn test_ls() {
-        assert!(!ls::call(ls::Params { path: None }).unwrap().is_empty());
+        assert!(
+            !ls::call(ls::Params {
+                path: None,
+                after: None
+            })
+            .unwrap()
+            .is_empty()
+        );
     }
 
     #[test]
