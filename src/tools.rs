@@ -301,6 +301,38 @@ impl ToolSpace {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn test_dispatch() {
+        let mut space = ToolSpace::default();
+        space.enable_disk_read();
+
+        let result = space.dispatch_tool("nonsense_tool", json! {()}).await;
+        assert!(result.is_err());
+
+        let output = space
+            .dispatch_tool(
+                "grep",
+                json! {{"pattern": "\\[dependencies\\]", "path": "Cargo.toml"}},
+            )
+            .await
+            .unwrap();
+        assert_eq!(output, "7:[dependencies]\n");
+
+        let output = space
+            .dispatch_tool(
+                "read_lines",
+                json! {{
+                    "path": "Cargo.toml",
+                    "start_line": 1,
+                    "count": 1,
+                }},
+            )
+            .await
+            .unwrap();
+        assert_eq!(output, "[package]\n");
+    }
 
     #[test]
     fn test_ls() {
