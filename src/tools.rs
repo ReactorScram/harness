@@ -55,11 +55,16 @@ fn edit_lines_string(s: &str, args: &EditLinesParams) -> Result<String> {
     Ok(output)
 }
 
-fn edit_lines(args: &EditLinesParams) -> Result<String> {
-    let path = &args.path;
+/// Reads a UTF-8 file and returns the StrictPath in case you need to write it back
+fn read_file(path: &str) -> Result<(StrictPath, String)> {
     let path: StrictPath = StrictPath::with_boundary(".")?.strict_join(path)?;
 
     let s = path.read_to_string()?;
+    Ok((path, s))
+}
+
+fn edit_lines(args: &EditLinesParams) -> Result<String> {
+    let (path, s) = read_file(&args.path)?;
 
     let output = edit_lines_string(&s, args)?;
 
@@ -128,15 +133,13 @@ fn grep_string(args: &GrepParams, s: &str) -> Result<String> {
 }
 
 fn grep(args: &GrepParams) -> Result<String> {
-    let path: StrictPath = StrictPath::with_boundary(".")?.strict_join(&args.path)?;
-
-    let s = path.read_to_string()?;
+    let (_path, s) = read_file(&args.path)?;
     grep_string(args, &s)
 }
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct ReadLinesParams {
-    path: Option<String>,
+    path: String,
     /// 1-indexed line to start at
     start_line: u32,
     /// Number of lines to return.
@@ -172,10 +175,7 @@ fn read_lines_string(args: &ReadLinesParams, s: &str) -> Result<String> {
 }
 
 pub(crate) fn read_lines(args: &ReadLinesParams) -> Result<String> {
-    let path = args.path.as_deref().unwrap_or(".");
-    let path: StrictPath = StrictPath::with_boundary(".")?.strict_join(&path)?;
-
-    let s = path.read_to_string()?;
+    let (_path, s) = read_file(&args.path)?;
     read_lines_string(args, &s)
 }
 
