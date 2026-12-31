@@ -104,10 +104,14 @@ impl App {
             self.write(resp.message.content.clone());
         }
 
+        let final_data = resp.final_data.clone();
         if let Some(finished_msg) = self.state.handle_response(resp) {
             // Pointless clone to make the borrow checker happy
             let msg = finished_msg.clone();
             self.handle_finished_message(&msg).await?;
+            if let Some(final_data) = final_data {
+                dbg!(final_data.prompt_eval_count);
+            }
         }
         Ok(())
     }

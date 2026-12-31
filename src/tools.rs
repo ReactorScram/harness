@@ -95,6 +95,7 @@ fn read_file(path: &str) -> Result<(StrictPath, String)> {
 }
 
 fn edit_lines(args: &EditLinesParams) -> Result<String> {
+    // FIXME: edit_lines should create the file if it doesn't exist.
     let (path, s) = read_file(&args.path)?;
 
     let output = edit_lines_string(&s, args)?;
@@ -182,8 +183,10 @@ pub(crate) struct ReadParams {
 fn read_lines_string(args: &ReadParams, s: &str) -> Result<String> {
     let lines: Vec<&str> = s.lines().collect();
 
-    let start = args.start_line.unwrap_or(1).saturating_sub(1);
-    let end = ((start + args.count.unwrap_or(20)) as usize).min(lines.len());
+    let start = (args.start_line.unwrap_or(1) as usize)
+        .saturating_sub(1)
+        .min(lines.len());
+    let end = (start + args.count.unwrap_or(20) as usize).min(lines.len());
     let slice = &lines[start as usize..end];
 
     let mut output = String::new();
@@ -252,7 +255,7 @@ fn all_tools() -> BTreeMap<String, ToolInfo> {
     [
         info::<EditLinesParams>(
             "edit_lines",
-            "Edit a text file by deleting some of its lines and adding new lines",
+            "Edit a text file by deleting $delete_count lines, then inserting $new_content. Cannot create new files due to a known bug.",
         ),
         info::<FetchParams>("fetch", "Web fetch"),
         info::<GrepParams>("grep", "Searches a single file using Rust's regex crate"),
@@ -457,4 +460,6 @@ mod tests {
         let (_, actual) = read_bytes_limited(path, 65_536).unwrap();
         assert_eq!(actual, expected);
     }
+
+    const INPUT: &str = "line 1\nline 2\nline 3\nline 4\nline 5\n";
 }
