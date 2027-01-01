@@ -11,9 +11,9 @@ pub(crate) enum Op {
     Append { content: String },
     /// Insert content before line 1.
     Prepend { content: String },
-    /// Insert content before original line N. line=0 is allowed (before line 1).
+    /// Insert content before original `line` in 1..=N, where N is length of file in lines.
     InsertBefore { line: u32, content: String },
-    /// Insert content after original line N. line must be 0..=N.
+    /// Insert content after original `line` in 0..=N, where N is length of file in lines.
     InsertAfter { line: u32, content: String },
     /// Delete original lines start_line..=end_line
     Delete { start_line: u32, end_line: u32 },
