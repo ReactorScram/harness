@@ -358,7 +358,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(output.content, "# 1..=1 of 21 lines\n1 | [package]\n");
+        assert_eq!(output.content, "# 1..=1 of 26 lines\n1 | [package]\n");
     }
 
     #[test]

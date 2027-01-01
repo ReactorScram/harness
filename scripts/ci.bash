@@ -2,9 +2,16 @@
 
 set -euo pipefail
 
+# Check on all scripts
+
 shellcheck scripts/*bash
-uvx yamllint .github/workflows/*.yml .github/*.yml
-cargo fmt
+jq < package.json > /dev/null
+uv run yamllint .github/workflows/*.yml .github/*.yml
+pnpx prettier --check .github/workflows/*.yml .github/*.yml
+
+# Work on Rust code
+
+cargo fmt --check
 nice cargo clippy --all-targets
 nice cargo test
 mkdir -p untracked

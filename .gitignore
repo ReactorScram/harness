@@ -1,4 +1,5 @@
 # Gitignore file
 
+/node_modules
 /target
 /untracked

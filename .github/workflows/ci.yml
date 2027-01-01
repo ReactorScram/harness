@@ -2,24 +2,43 @@
 name: CI
 
 "on":
-    push:
-        branches: [main]
-    pull_request:
+  push:
+    branches: [main]
+  pull_request:
 
 jobs:
-    check:
-        runs-on: ubuntu-26.04
-        steps:
-            - uses: actions/checkout@v7
-            - run: rustup toolchain install stable --profile=minimal
-            - name: Install deps
-              run: ./scripts/install-deps.bash
-            - name: CI checks
-              run: ./scripts/ci.bash
-    check-macos:
-        runs-on: macos-26
-        steps:
-            - uses: actions/checkout@v7
-            - run: rustup toolchain install stable --profile=minimal
-            - run: cargo test
-            - run: cargo build --release
+  check:
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile=minimal
+      - name: Install deps
+        run: ./scripts/install-deps.bash
+      - name: CI checks
+        run: ./scripts/ci.bash
+  build-macos:
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile=minimal
+      - run: cargo test
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: scram-harness-aarch64-macos
+          path: target/release/scram_harness
+          if-no-files-found: error
+          overwrite: true
+  build-windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install stable --profile=minimal
+      - run: cargo test
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: scram-harness-x86_64-windows
+          path: target/release/scram_harness
+          if-no-files-found: error
+          overwrite: true
