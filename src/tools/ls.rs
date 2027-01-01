@@ -128,7 +128,7 @@ pub(crate) fn call(args: Params) -> Result<String> {
         output.push_str(&format!("// Showing {max_entries} of {}\n", entries.len()));
         &entries[0..max_entries]
     } else {
-        &entries
+        entries
     };
 
     output.push_str("name    size    lines/entries    preview\n----\n");

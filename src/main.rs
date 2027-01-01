@@ -21,6 +21,9 @@ fn pump_stdin(tx: mpsc::Sender<app::Input>) -> Result<()> {
     loop {
         let mut line = String::default();
         stdin.read_line(&mut line)?;
+        if line.is_empty() {
+            return Ok(());
+        }
         tx.blocking_send(app::Input::Stdin(line))?;
     }
 }
@@ -69,11 +72,7 @@ enum Command {
 }
 
 #[derive(Parser)]
-#[command(
-    name = "harness",
-    about = "Ask LLMs about stuff",
-    subcommand_required(false)
-)]
+#[command(name = "harness", about = "Ask LLMs about stuff")]
 struct Cli {
     #[command(subcommand)]
     cmd: Command,
