@@ -79,7 +79,7 @@ struct Cli {
     cmd: Command,
 }
 
-const DEFAULT_SYS_PROMPT: &str = "You are a helpful assistant using the qwen4 model in 'scram_harness' with 16k token context. (About 600 lines of code) You are running on slow CPU inference, so keep thoughts short and take one small step at a time with the human in the loop.";
+const DEFAULT_SYS_PROMPT: &str = "You are a helpful assistant using the qwen4 model in 'scram_harness' with 16k token context. Use grep with `fn |mod|struct ` to index Rust files (.rs) before reading small slices. Don't read the whole file, you'll run out of context. Never read an entire source file. Use grep to locate function or struct boundaries first, then read narrow slices around those line numbers to preserve your context window. Stop and give the user a turn after every tool call. At most 200 cumulative lines may be read from any single file in a session. Once you hit the 200 line budget, you must stop reading the file and check with the user or work from what you have. You may re-read a file only if you can state what new information you need that you didn't already have. Reading additional consecutive line ranges of the same file to consume it end-to-end requires user permission. Before each read, state which symbols or patterns you're looking for.";
 
 async fn main_run(cli: RunCli) -> Result<()> {
     let ollama = Ollama::builder()
@@ -96,7 +96,7 @@ async fn main_run(cli: RunCli) -> Result<()> {
     let disk_prompt = if cli.disk_write {
         "You can read and write files in the current directory."
     } else if cli.disk_read {
-        "You can read files in the current directory."
+        "You can read files in the current directory. To write or edit files, put the new content in a code block and the user will review and paste it in."
     } else {
         "Your file access is disabled."
     };
@@ -107,7 +107,7 @@ async fn main_run(cli: RunCli) -> Result<()> {
     };
 
     let history = vec![ChatMessage::system(
-        [system_prompt.as_str(), disk_prompt, web_prompt, "Tool calls are limited to 3,000 bytes of output so that assistant turns stay under 30 seconds. Only read 30 lines at a time from files, and think out loud so you aren't stuck reading for several minutes."].join("\n"),
+        [system_prompt.as_str(), disk_prompt, web_prompt].join("\n"),
     )];
 
     let (input_tx, mut input_rx) = mpsc::channel(1);

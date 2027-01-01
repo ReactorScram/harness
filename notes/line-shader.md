@@ -1,7 +1,18 @@
 # Spec: `edit_file` tool for `src/tools.rs`
 
 ## Goal
-New `edit_file` tool, more intuitive for LLMs than existing `edit_lines`. Frontend/backend split.
+New `edit_file` tool, more intuitive for LLMs than existing `edit_lines`. Frontend/backend split. Goes into `src/tools/edit.rs`.
+
+## Progress
+
+- [x] Types, fn signatures
+- [x] Failing tests
+- [ ] fn implementations
+- [ ] Integrate and replace the old edit_lines tool
+
+## Decisions (log)
+- **Newline splitting** (`split_new_content`): split on `\n`, drop the final empty piece only if content ends with `\n`. `"a"`→1 line, `"a\n"`→1 line, `"a\n\n"`→2 lines (`"a"`, `""`), `""`→0 lines. This is exactly `str::lines()` semantics. Empty `New` content emits zero lines.
+- **`InsertAfter` rejects line=0** (must be 1..=N). `InsertBefore` allows 0 (= before line 1). `Truncate` allows 0 (= empty file).
 
 ## Backend: line shaders (TDD — write tests first, they won't compile until types exist)
 
@@ -10,7 +21,7 @@ New `edit_file` tool, more intuitive for LLMs than existing `edit_lines`. Fronte
 enum ShaderChunk {
     /// Original-file lines, 1-indexed INCLUSIVE. None = start/end of file.
     Old { start: Option<u32>, end: Option<u32> },
-    /// Purely synthesized content.
+    /// New appended / prepended / inserted content, split into lines on '\n'.
     New(String),
 }
 ```
@@ -29,8 +40,8 @@ pub(crate) enum EditOp {
     Touch,                          // create-if-missing (handled by caller, not shader)
     Append { content: String },      // content after EOF
     Prepend { content: String },     // content before line 1
-    InsertBefore { line: u32, content: String }, // content before original line N (1-indexed)
-    InsertAfter { line: u32, content: String },  // content after original line N (line 0 = before line 1)
+    InsertBefore { line: u32, content: String }, // content before original line N
+    InsertAfter { line: u32, content: String },  // content after original line N
     Delete { line: u32 },            // delete 1 original line
     ReplaceRange { start_line: u32, end_line: u32, content: String },
     Truncate { to_line: u32 },        // keep lines 1..=to_line, drop the rest; to_line=0 => empty file
@@ -41,8 +52,9 @@ pub(crate) enum EditOp {
 - **Touch rules:** Touch on a missing file = treat input as `""` (create-if-missing). Touch on an existing file = no-op (never overwrite/truncate). Duplicate Touch ops = no-op. Touch alongside other ops is fine — other ops apply to the file as it exists (or empty string, if creating).
 - All line numbers in ops are **original** (never shift) — the LLM's core win vs `edit_lines`.
 - Compile each op to chunks in order; ops are emitted in call order.
-- **Compile-time validation (clear, per-op errors):** every line number in-bounds for the file being edited — 1..=N for `Delete`/`InsertBefore`/`InsertAfter`, 1<=start_line<=end_line<=N for `ReplaceRange`, 0<=to_line<=N for `Truncate` (0 = empty file). Out-of-bounds = hard error (no silent clamping; existing `edit_lines` clamps, don't). The backend's strict `Old` check still applies as a safety net, but compile catches the common mistakes with better messages.
+- **Compile-time validation (clear, per-op errors):** `InsertBefore` allows 0..=N (0 = before line 1), `InsertAfter` requires 1..=N, `Delete` requires 1..=N, `ReplaceRange` requires 1<=start_line<=end_line<=N, `Truncate` allows 0..=N (0 = empty file). Out-of-bounds = hard error naming the valid range. The backend's strict `Old` check still applies as a safety net.
 - **Newline rule:** output = every emitted line terminated by exactly one `\n`, including the last (POSIX text file). A trailing `\n` on input never produces a phantom empty line. No way to produce a file without a trailing newline; if that ever matters, add an op then.
+- **Newline rule (refined):** `New(content)` is split on `\n` via the single `split_new_content` helper: split on `\n`, then drop the final empty piece **only if** content ends with `\n`. So `"a"` → 1 line, `"a\n"` → 1 line, `"a\n\n"` → 2 lines (`"a"`, `""`), `""` → 0 lines. This is exactly `str::lines()` semantics. Empty `New` content emits zero lines.
 
 ## Filesystem layer
 
@@ -57,6 +69,6 @@ pub(crate) enum EditOp {
 
 ## Tests
 
-**Backend** (in `mod tests`): append, delete-line, replace-range, prepend, multi-insert-no-shifting (Q6 from `notes/tool-tests.md`: "A" before line 2, "B" before line 4 in one call — proves no shifting), empty input + `New`-only, plus validation-failure tests (start>end, out-of-bounds, overlapping `Old`).
+**Backend** (in `mod tests`): append, delete-line, replace-range, prepend, multi-insert-no-shifting ("A" before line 2, "B" before line 4 in one call — proves no shifting), empty input + `New`-only, plus validation-failure tests (start>end, out-of-bounds, overlapping `Old`, `InsertAfter` line=0).
 
 **Frontend**: one test per `EditOp` variant asserting the exact `Vec<ShaderChunk>` produced — these are the human-readable ones.

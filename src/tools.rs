@@ -12,6 +12,7 @@ use std::time::Duration;
 use std::{cmp::Ord as _, io::Read as _};
 use strict_path::StrictPath;
 
+pub(crate) mod edit;
 pub(crate) mod ls;
 
 fn host_allowed(host: &str) -> bool {
@@ -172,26 +173,30 @@ fn grep(args: &GrepParams) -> Result<String> {
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 pub(crate) struct ReadParams {
     path: String,
+    /// Purpose of the read, e.g. "Reading start of file" or "Looking at $function" or "Looking at $test". To understand the full file structure, use 'grep' instead.
+    purpose: String,
     /// 1-indexed line to start at
-    start_line: Option<u32>,
-    /// Number of lines to return.
-    count: Option<u32>,
-    /// Defaults to false
+    start_line: u32,
+    /// 1-indexed line to end on (inclusive). Stop and check with the user before reading a whole file. Your CPU inference is too slow and your context is too small for files over 100 lines.
+    end_line: u32,
+    /// Defaults to true
     include_line_numbers: Option<bool>,
 }
 
 fn read_lines_string(args: &ReadParams, s: &str) -> Result<String> {
     let lines: Vec<&str> = s.lines().collect();
 
-    let start = (args.start_line.unwrap_or(1) as usize)
+    let start = (args.start_line as usize)
         .saturating_sub(1)
         .min(lines.len());
-    let end = (start + args.count.unwrap_or(20) as usize).min(lines.len());
-    let slice = &lines[start as usize..end];
+    let end = (args.end_line as usize)
+        .saturating_sub(1)
+        .min(lines.len() - 1);
+    let slice = &lines[start as usize..=end];
 
-    let mut output = String::new();
+    let mut output = format!("# {}..={} of {} lines\n", start + 1, end + 1, lines.len());
 
-    let include_line_numbers = args.include_line_numbers.unwrap_or(false);
+    let include_line_numbers = args.include_line_numbers.unwrap_or(true);
 
     if include_line_numbers {
         // Figure out the padding
@@ -224,6 +229,11 @@ pub(crate) fn read(args: &ReadParams) -> Result<ChatMessage> {
         Ok(ChatMessage::tool("Image".to_string()).add_image(Image::from_base64(b64)))
     } else {
         let (_path, s) = read_file(&args.path)?;
+        if args.end_line.saturating_sub(args.start_line) + 1 > 100 {
+            return Ok(ChatMessage::tool(
+                "[read_lines] Refused: requested too many lines. Use grep first, then read <= 100 lines.".into(),
+            ));
+        }
         let output = read_lines_string(args, &s)?;
         Ok(ChatMessage::tool(output))
     }
@@ -258,9 +268,9 @@ fn all_tools() -> BTreeMap<String, ToolInfo> {
             "Edit a text file by deleting $delete_count lines, then inserting $new_content. Cannot create new files due to a known bug.",
         ),
         info::<FetchParams>("fetch", "Web fetch"),
-        info::<GrepParams>("grep", "Searches a single file using Rust's regex crate"),
+        info::<GrepParams>("grep", "Searches a single file using regexes. Try 'fn |mod' for `.rs` files. Use grep before read_lines"),
         info::<ls::Params>("ls", "List dir entries"),
-        info::<ReadParams>("read", "Reads a file. Images up to 4 MiB are sent as images, UTF-8 text is capped to 30 lines, or you can read slices of lines."),
+        info::<ReadParams>("read_lines", "Reads a file and reports total line count. This can read images up to 4 MiB. For text files, use grep first."),
     ]
     .into_iter()
     .map(|i| (i.function.name.clone(), i))
@@ -278,7 +288,7 @@ impl ToolSpace {
 
     pub(crate) fn enable_disk_read(&mut self) {
         let all_tools = all_tools();
-        for name in ["grep", "ls", "read"] {
+        for name in ["grep", "ls", "read_lines"] {
             self.tools
                 .insert(name.into(), all_tools.get(name).unwrap().clone());
         }
@@ -319,7 +329,7 @@ impl ToolSpace {
                 let args = serde_json::from_value(args)?;
                 Ok(ChatMessage::tool(ls::call(args)?))
             }
-            "read" => {
+            "read_lines" => {
                 let args = serde_json::from_value(args)?;
                 read(&args)
             }
@@ -370,16 +380,17 @@ mod tests {
 
         let output = space
             .dispatch_tool(
-                "read",
+                "read_lines",
                 json! {{
                     "path": "Cargo.toml",
+                    "purpose": "Unit test :V",
                     "start_line": 1,
-                    "count": 1,
+                    "end_line": 1,
                 }},
             )
             .await
             .unwrap();
-        assert_eq!(output.content, "[package]\n");
+        assert_eq!(output.content, "# 1..=1 of 21 lines\n1 | [package]\n");
     }
 
     #[test]
@@ -460,6 +471,4 @@ mod tests {
         let (_, actual) = read_bytes_limited(path, 65_536).unwrap();
         assert_eq!(actual, expected);
     }
-
-    const INPUT: &str = "line 1\nline 2\nline 3\nline 4\nline 5\n";
 }
