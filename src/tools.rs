@@ -344,7 +344,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(output.content, "7:[dependencies]\n");
+        assert_eq!(output.content, "11:[dependencies]\n");
 
         let output = space
             .dispatch_tool(
@@ -358,7 +358,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(output.content, "# 1..=1 of 26 lines\n1 | [package]\n");
+        assert_eq!(output.content, "# 1..=1 of 30 lines\n1 | [package]\n");
     }
 
     #[test]

@@ -71,8 +71,10 @@ enum Command {
     Test(api_test::Cli),
 }
 
+const GIT_VERSION: &str = env!("VERGEN_GIT_DESCRIBE");
+
 #[derive(Parser)]
-#[command(name = "harness", about = "Ask LLMs about stuff")]
+#[command(about = "Ask LLMs about stuff", version = GIT_VERSION)]
 struct Cli {
     #[command(subcommand)]
     cmd: Command,
