@@ -42,7 +42,7 @@ jobs:
       - run: cargo build --release
       - uses: actions/upload-artifact@v7
         with:
-          name: scram-harness-x86_64-windows
-          path: target/release/scram_harness
+          name: scram-harness-x86_64-windows.exe
+          path: target/release/scram_harness.exe
           if-no-files-found: error
           overwrite: true
