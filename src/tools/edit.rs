@@ -1,61 +1,10 @@
 use anyhow::{Context as _, Result, bail, ensure};
 
-/// A chunk of the output. `Old` borrows from the input file; `New` is synthesized by the AI.
-#[derive(Debug, Clone, PartialEq)]
-enum ShaderChunk {
-    /// Selects lines `start..end` from the input.
-    Old { start: u32, end: u32 },
-    /// Purely synthesized content, split into lines on '\n'.
-    New(String),
-}
-
-impl From<(u32, u32)> for ShaderChunk {
-    fn from((start, end): (u32, u32)) -> Self {
-        Self::Old { start, end }
-    }
-}
-
-impl From<u32> for ShaderChunk {
-    fn from(line: u32) -> Self {
-        (line, line + 1).into()
-    }
-}
-
-impl From<String> for ShaderChunk {
-    fn from(s: String) -> Self {
-        Self::New(s)
-    }
-}
-
-impl From<&str> for ShaderChunk {
-    fn from(s: &str) -> Self {
-        Self::New(s.into())
-    }
-}
-
-impl ShaderChunk {
-    fn split_before(&self, line: u32) -> Result<(ShaderChunk, ShaderChunk)> {
-        match self {
-            Self::New(_) => bail!("error_674131408 can't split chunks of new content"),
-            Self::Old { start, end } => {
-                ensure!(line > start);
-                ensure!(line < end);
-                ensure!(line >= 2);
-                Ok(((*start, line).into(), (line, *end).into()))
-            }
-        }
-    }
-
-    fn split_after(&self, line: u32) -> Result<(ShaderChunk, ShaderChunk)> {
-        self.split_before(line + 1)
-    }
-}
-
 /// An edit operation as expressed by the LLM. Line numbers refer to the
 /// ORIGINAL file and never shift.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", deny_unknown_fields)]
-pub(crate) enum EditOp {
+pub(crate) enum Op {
     /// Create the file if it does not exist. No-op otherwise.
     Touch,
     /// Append content after EOF.
@@ -78,20 +27,49 @@ pub(crate) enum EditOp {
     Truncate { to_line: u32 },
 }
 
-#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct EditFileParams {
-    path: String,
-    ops: Vec<EditOp>,
+pub(crate) fn edit_string(input: &str, ops: Vec<Op>) -> Result<String> {
+    ensure!(input.len() < 1_000_000_000);
+    let lines: Vec<&str> = input.lines().collect();
+
+    let chunks = compile(ops, lines.len().try_into()?)?;
+    apply_line_shader(&lines, &chunks)
+}
+
+/// A chunk of the output. `Old` borrows from the input file; `New` is synthesized by the AI.
+#[derive(Debug, Clone, PartialEq)]
+enum Chunk {
+    /// Selects lines `start..end` from the input.
+    Old { start: u32, end: u32 },
+    /// Purely synthesized content, split into lines on '\n'.
+    New(String),
+}
+
+impl From<(u32, u32)> for Chunk {
+    fn from((start, end): (u32, u32)) -> Self {
+        Self::Old { start, end }
+    }
+}
+
+impl From<u32> for Chunk {
+    fn from(line: u32) -> Self {
+        (line, line + 1).into()
+    }
+}
+
+impl From<String> for Chunk {
+    fn from(s: String) -> Self {
+        Self::New(s)
+    }
+}
+
+impl From<&str> for Chunk {
+    fn from(s: &str) -> Self {
+        Self::New(s.into())
+    }
 }
 
 /// Apply a shader to the input text. Every emitted line gets exactly one '\n'.
-fn apply_line_shader(input: &str, chunks: &[ShaderChunk]) -> Result<String> {
-    let input_lines: Vec<&str> = if input.is_empty() {
-        vec![]
-    } else {
-        input.lines().collect()
-    };
+fn apply_line_shader(input_lines: &[&str], chunks: &[Chunk]) -> Result<String> {
     let input_len = input_lines.len();
 
     let mut output = String::new();
@@ -99,7 +77,7 @@ fn apply_line_shader(input: &str, chunks: &[ShaderChunk]) -> Result<String> {
 
     for chunk in chunks {
         match chunk {
-            ShaderChunk::Old { start, end } => {
+            Chunk::Old { start, end } => {
                 let s = *start;
                 let e = *end;
 
@@ -125,7 +103,7 @@ fn apply_line_shader(input: &str, chunks: &[ShaderChunk]) -> Result<String> {
 
                 last_end = e;
             }
-            ShaderChunk::New(content) => {
+            Chunk::New(content) => {
                 if content.is_empty() {
                     // New("") contributes zero lines
                 } else {
@@ -142,7 +120,7 @@ fn apply_line_shader(input: &str, chunks: &[ShaderChunk]) -> Result<String> {
 }
 
 struct ChunkList {
-    inner: Vec<ShaderChunk>,
+    inner: Vec<Chunk>,
 }
 
 impl ChunkList {
@@ -152,67 +130,56 @@ impl ChunkList {
         }
     }
 
-    fn old_chunks(&self) -> impl Iterator<Item = (usize, u32, u32)> {
-        self.inner
-            .iter()
-            .enumerate()
-            .filter_map(|(i, chunk)| match chunk {
-                ShaderChunk::New { .. } => None,
-                ShaderChunk::Old { start, end } => Some((i, *start, *end)),
-            })
-    }
-
+    /// Ensures a split before `line` and returns the index you can pass to `self.inner.insert` to insert there.
     fn split_before(&mut self, line: u32) -> Result<usize> {
-        let mut idx = None;
-        for (i, start_line, end_line) in self.old_chunks() {
-            if start_line > line {
-                bail!("error_422119440 somehow overshot the needle");
-            }
-            if start_line == line {
-                // Already split
-                return Ok(i);
-            }
-            if end_line == line {
-                // Already split
-                return Ok(i + 1);
-            }
-            if end_line > line {
-                idx = Some(i);
-                break;
+        let old = std::mem::take(&mut self.inner);
+        let mut new_inner = Vec::with_capacity(old.len() + 1);
+        let mut split_idx = None;
+
+        for chunk in old {
+            match chunk {
+                Chunk::New(s) => new_inner.push(Chunk::New(s)),
+                Chunk::Old { start, end } => {
+                    if line > start && line < end {
+                        new_inner.push((start, line).into());
+                        // We can set the split index between the two pushes because that's where it will go in the list and it's very easy to read :)
+                        split_idx = Some(new_inner.len());
+                        new_inner.push((line, end).into());
+                    } else {
+                        if line == start {
+                            split_idx = Some(new_inner.len());
+                        }
+                        new_inner.push(Chunk::Old { start, end });
+                        if line == end {
+                            split_idx = Some(new_inner.len());
+                        }
+                    }
+                }
             }
         }
-        let Some(idx) = idx else {
-            bail!("error_314485401 couldn't find which chunk to work with");
-        };
-        let chunk = self
-            .inner
-            .try_remove(idx)
-            .context("error_540250987 self.inner.try_remove failed")?;
-        let (chunk_before, chunk_after) = chunk.split_before(line)?;
-        self.inner.insert(idx, chunk_before);
-        self.inner.insert(idx + 1, chunk_after);
 
-        Ok(idx + 1)
+        self.inner = new_inner;
+        split_idx.context("Line is out of bounds, can't split")
     }
 
     fn split_after(&mut self, line: u32) -> Result<usize> {
         self.split_before(line + 1)
     }
 
-    fn apply(&mut self, op: EditOp) -> Result<()> {
+    fn apply(&mut self, op: Op) -> Result<()> {
         match op {
-            EditOp::Touch => {}
-            EditOp::Append { content } => self.inner.push(content.into()),
-            EditOp::Prepend { content } => self.inner.insert(0, content.into()),
-            EditOp::InsertBefore { line, content } => {
+            Op::Touch => {}
+            Op::Append { content } => self.inner.push(content.into()),
+            Op::Prepend { content } => self.inner.insert(0, content.into()),
+            Op::InsertBefore { line, content } => {
                 let idx = self.split_before(line)?;
                 self.inner.insert(idx, content.into());
             }
-            EditOp::InsertAfter { line, content } => {
+            Op::InsertAfter { line, content } => {
                 let idx = self.split_after(line)?;
                 self.inner.insert(idx, content.into());
             }
-            EditOp::Delete {
+            Op::Delete {
                 start_line,
                 end_line,
             } => {
@@ -221,7 +188,7 @@ impl ChunkList {
                 let _idx = self.split_after(end_line)?;
                 self.inner.remove(idx);
             }
-            EditOp::ReplaceRange {
+            Op::ReplaceRange {
                 start_line,
                 end_line,
                 content,
@@ -232,7 +199,7 @@ impl ChunkList {
                 self.inner.remove(idx);
                 self.inner.insert(idx, content.into());
             }
-            EditOp::Truncate { to_line } => {
+            Op::Truncate { to_line } => {
                 if to_line == 0 {
                     self.inner.clear();
                     return Ok(());
@@ -248,10 +215,7 @@ impl ChunkList {
 }
 
 /// Compile edit ops into shader chunks. Pure function; caller does I/O.
-fn compile_edit_file_ops(
-    ops: impl IntoIterator<Item = EditOp>,
-    original_line_count: u32,
-) -> Result<Vec<ShaderChunk>> {
+fn compile(ops: impl IntoIterator<Item = Op>, original_line_count: u32) -> Result<Vec<Chunk>> {
     // Start with the whole file
     let mut chunks = ChunkList::new(original_line_count);
 
@@ -267,12 +231,9 @@ fn compile_edit_file_ops(
 mod tests {
     use super::*;
 
-    fn new(s: &str) -> ShaderChunk {
-        ShaderChunk::New(s.to_string())
-    }
-
-    fn apply(input: &str, chunks: &[ShaderChunk]) -> Result<String> {
-        apply_line_shader(input, chunks)
+    fn apply(input: &str, chunks: &[Chunk]) -> Result<String> {
+        let input_lines: Vec<&str> = input.lines().collect();
+        apply_line_shader(&input_lines, chunks)
     }
 
     // ---------- apply_line_shader ----------
@@ -374,8 +335,8 @@ mod tests {
     #[test]
     fn compile_append() {
         assert_eq!(
-            compile_edit_file_ops(
-                [EditOp::Append {
+            compile(
+                [Op::Append {
                     content: "c".into()
                 }],
                 2
@@ -388,8 +349,8 @@ mod tests {
     #[test]
     fn compile_prepend() {
         assert_eq!(
-            compile_edit_file_ops(
-                [EditOp::Prepend {
+            compile(
+                [Op::Prepend {
                     content: "z".into()
                 }],
                 2
@@ -402,8 +363,8 @@ mod tests {
     #[test]
     fn compile_insert_before() {
         assert!(
-            compile_edit_file_ops(
-                [EditOp::InsertBefore {
+            compile(
+                [Op::InsertBefore {
                     line: 0,
                     content: "x".into()
                 }],
@@ -412,8 +373,8 @@ mod tests {
             .is_err()
         );
         assert_eq!(
-            compile_edit_file_ops(
-                [EditOp::InsertBefore {
+            compile(
+                [Op::InsertBefore {
                     line: 1,
                     content: "x".into()
                 }],
@@ -427,8 +388,8 @@ mod tests {
     #[test]
     fn compile_insert_before_line_n() {
         assert_eq!(
-            compile_edit_file_ops(
-                [EditOp::InsertBefore {
+            compile(
+                [Op::InsertBefore {
                     line: 2,
                     content: "x".into()
                 }],
@@ -442,8 +403,8 @@ mod tests {
     #[test]
     fn compile_insert_after() {
         assert_eq!(
-            compile_edit_file_ops(
-                [EditOp::InsertAfter {
+            compile(
+                [Op::InsertAfter {
                     line: 2,
                     content: "x".into()
                 }],
@@ -458,8 +419,8 @@ mod tests {
     fn compile_delete() {
         // Delete line 2 of 3 -> keep 1, keep 3.
         assert_eq!(
-            compile_edit_file_ops(
-                [EditOp::Delete {
+            compile(
+                [Op::Delete {
                     start_line: 2,
                     end_line: 2
                 }],
@@ -473,8 +434,8 @@ mod tests {
     #[test]
     fn compile_replace_range() {
         assert_eq!(
-            compile_edit_file_ops(
-                [EditOp::ReplaceRange {
+            compile(
+                [Op::ReplaceRange {
                     start_line: 2,
                     end_line: 3,
                     content: "R".into()
@@ -488,49 +449,43 @@ mod tests {
 
     #[test]
     fn compile_truncate() {
+        assert_eq!(compile([Op::Truncate { to_line: 0 }], 3).unwrap(), []);
         assert_eq!(
-            compile_edit_file_ops([EditOp::Truncate { to_line: 0 }], 3).unwrap(),
-            []
-        );
-        assert_eq!(
-            compile_edit_file_ops([EditOp::Truncate { to_line: 1 }], 3).unwrap(),
+            compile([Op::Truncate { to_line: 1 }], 3).unwrap(),
             [(1, 2).into()]
         );
         assert_eq!(
-            compile_edit_file_ops([EditOp::Truncate { to_line: 2 }], 3).unwrap(),
+            compile([Op::Truncate { to_line: 2 }], 3).unwrap(),
             [(1, 3).into()]
         );
         assert_eq!(
-            compile_edit_file_ops([EditOp::Truncate { to_line: 3 }], 3).unwrap(),
+            compile([Op::Truncate { to_line: 3 }], 3).unwrap(),
             [(1, 4).into()]
         );
-        assert!(compile_edit_file_ops([EditOp::Truncate { to_line: 4 }], 3).is_err());
+        assert!(compile([Op::Truncate { to_line: 4 }], 3).is_err());
     }
 
     #[test]
     fn compile_touch_alone_on_existing_file_is_noop() {
         // Touch is handled by the caller; compile should ignore it.
-        assert_eq!(
-            compile_edit_file_ops([EditOp::Touch], 3).unwrap(),
-            [(1, 4).into()]
-        );
+        assert_eq!(compile([Op::Touch], 3).unwrap(), [(1, 4).into()]);
     }
 
     #[test]
     fn compile_multi_ops_preserves_original_line_numbers() {
         // Q6: "A" before line 2, "B" before line 4, in one call.
         let ops = [
-            EditOp::InsertBefore {
+            Op::InsertBefore {
                 line: 2,
                 content: "A".into(),
             },
-            EditOp::InsertBefore {
+            Op::InsertBefore {
                 line: 4,
                 content: "B".into(),
             },
         ];
         assert_eq!(
-            compile_edit_file_ops(ops, 6).unwrap(),
+            compile(ops, 6).unwrap(),
             [
                 1.into(),
                 "A".into(),
@@ -546,8 +501,8 @@ mod tests {
     #[test]
     fn compile_insert_before_out_of_bounds_errors() {
         assert!(
-            compile_edit_file_ops(
-                [EditOp::InsertBefore {
+            compile(
+                [Op::InsertBefore {
                     line: 5,
                     content: "x".into()
                 }],
@@ -560,8 +515,8 @@ mod tests {
     #[test]
     fn compile_insert_after_zero() {
         assert_eq!(
-            compile_edit_file_ops(
-                [EditOp::InsertAfter {
+            compile(
+                [Op::InsertAfter {
                     line: 0,
                     content: "x".into()
                 }],
@@ -575,8 +530,8 @@ mod tests {
     #[test]
     fn compile_delete_zero_errors() {
         assert!(
-            compile_edit_file_ops(
-                [EditOp::Delete {
+            compile(
+                [Op::Delete {
                     start_line: 0,
                     end_line: 1
                 }],
@@ -589,8 +544,8 @@ mod tests {
     #[test]
     fn compile_delete_out_of_bounds_errors() {
         assert!(
-            compile_edit_file_ops(
-                [EditOp::Delete {
+            compile(
+                [Op::Delete {
                     start_line: 4,
                     end_line: 4
                 }],
@@ -603,8 +558,8 @@ mod tests {
     #[test]
     fn compile_replace_range_start_after_end_errors() {
         assert!(
-            compile_edit_file_ops(
-                [EditOp::ReplaceRange {
+            compile(
+                [Op::ReplaceRange {
                     start_line: 3,
                     end_line: 2,
                     content: "x".into()
@@ -618,8 +573,8 @@ mod tests {
     #[test]
     fn compile_replace_range_out_of_bounds_errors() {
         assert!(
-            compile_edit_file_ops(
-                [EditOp::ReplaceRange {
+            compile(
+                [Op::ReplaceRange {
                     start_line: 1,
                     end_line: 5,
                     content: "x".into()
@@ -632,35 +587,7 @@ mod tests {
 
     #[test]
     fn compile_truncate_out_of_bounds_errors() {
-        assert!(compile_edit_file_ops([EditOp::Truncate { to_line: 4 }], 3).is_err());
-    }
-
-    #[test]
-    fn split_chunk() {
-        let chunk = ShaderChunk::from((1, 4));
-        assert!(chunk.split_before(0).is_err());
-        assert!(chunk.split_before(1).is_err());
-        assert_eq!(
-            chunk.split_before(2).unwrap(),
-            ((1, 2).into(), (2, 4).into())
-        );
-        assert_eq!(
-            chunk.split_before(3).unwrap(),
-            ((1, 3).into(), (3, 4).into())
-        );
-        assert!(chunk.split_before(4).is_err());
-
-        assert!(chunk.split_after(0).is_err());
-        assert_eq!(
-            chunk.split_after(1).unwrap(),
-            ((1, 2).into(), (2, 4).into())
-        );
-        assert_eq!(
-            chunk.split_after(2).unwrap(),
-            ((1, 3).into(), (3, 4).into())
-        );
-        assert!(chunk.split_after(3).is_err());
-        assert!(chunk.split_after(4).is_err());
+        assert!(compile([Op::Truncate { to_line: 4 }], 3).is_err());
     }
 
     #[test]

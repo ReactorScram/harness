@@ -22,42 +22,6 @@ fn host_allowed(host: &str) -> bool {
     )
 }
 
-#[derive(serde::Deserialize, schemars::JsonSchema)]
-pub(crate) struct EditLinesParams {
-    path: String,
-    /// 1-indexed line to start at
-    start_line: u32,
-    /// Number of lines to delete and replace with new content
-    delete_count: u32,
-    /// The replacement text. If delete_count is 0, this text is inserted before start_line.
-    new_content: String,
-}
-
-fn edit_lines_string(s: &str, args: &EditLinesParams) -> Result<String> {
-    let lines: Vec<&str> = s.lines().collect();
-
-    let start = args.start_line.saturating_sub(1) as usize;
-    if start > lines.len() {
-        bail!("Start line is beyond EOF");
-    }
-    let end = std::cmp::min(start + args.delete_count as usize, lines.len());
-
-    let mut output = String::new();
-    for line in &lines[0..start] {
-        output.push_str(line);
-        output.push('\n');
-    }
-    output.push_str(&args.new_content);
-    if !args.new_content.ends_with("\n") && !args.new_content.is_empty() {
-        output.push('\n');
-    }
-    for line in &lines[end..] {
-        output.push_str(line);
-        output.push('\n');
-    }
-    Ok(output)
-}
-
 /// Reads up to a maximum numbers of bytes from a file into RAM
 fn read_bytes_limited(path: &str, limit: usize) -> Result<(StrictPath, Vec<u8>)> {
     let path: StrictPath = StrictPath::with_boundary(".")?.strict_join(path)?;
@@ -95,11 +59,18 @@ fn read_file(path: &str) -> Result<(StrictPath, String)> {
     Ok((path, s))
 }
 
-fn edit_lines(args: &EditLinesParams) -> Result<String> {
+#[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct EditParams {
+    path: String,
+    ops: Vec<edit::Op>,
+}
+
+fn edit_lines(args: EditParams) -> Result<String> {
     // FIXME: edit_lines should create the file if it doesn't exist.
     let (path, s) = read_file(&args.path)?;
 
-    let output = edit_lines_string(&s, args)?;
+    let output = edit::edit_string(&s, args.ops)?;
 
     // FIXME: Use atomic rename trick
     path.write(output)?;
@@ -184,6 +155,8 @@ pub(crate) struct ReadParams {
 }
 
 fn read_lines_string(args: &ReadParams, s: &str) -> Result<String> {
+    // We just ask the AI for a purpose for debugging
+    let _ = &args.purpose;
     let lines: Vec<&str> = s.lines().collect();
 
     let start = (args.start_line as usize)
@@ -258,9 +231,9 @@ pub(crate) struct ToolSpace {
 
 fn all_tools() -> BTreeMap<String, ToolInfo> {
     [
-        info::<EditLinesParams>(
+        info::<EditParams>(
             "edit_lines",
-            "Edit a text file by deleting $delete_count lines, then inserting $new_content. Cannot create new files due to a known bug.",
+            "Edit a text file using the sub-tools Append, Prepend, InsertBefore, InsertAfter, Delete, Replace, Truncate. Cannot create new files due to a known bug.",
         ),
         info::<FetchParams>("fetch", "Web fetch"),
         info::<GrepParams>("grep", "Searches a single file using regexes. Try 'fn |mod' for `.rs` files. Use grep before read_lines"),
@@ -309,7 +282,7 @@ impl ToolSpace {
         match name {
             "edit_lines" => {
                 let args = serde_json::from_value(args)?;
-                Ok(ChatMessage::tool(edit_lines(&args)?))
+                Ok(ChatMessage::tool(edit_lines(args)?))
             }
             "fetch" => {
                 let args = serde_json::from_value(args)?;
@@ -398,65 +371,6 @@ mod tests {
             .unwrap()
             .is_empty()
         );
-    }
-
-    #[test]
-    fn test_edit_lines() {
-        // Delete 1 line
-
-        let input = "line 1\nline 2\nline 3\n";
-        let args = EditLinesParams {
-            path: "".into(),
-            start_line: 2,
-            delete_count: 1,
-            new_content: "".to_string(),
-        };
-        let actual = edit_lines_string(input, &args).unwrap();
-        let expected = "line 1\nline 3\n";
-
-        assert_eq!(actual, expected);
-
-        // Insert 1 line
-
-        let input = "line 1\nline 2\n";
-        let args = EditLinesParams {
-            path: "".into(),
-            start_line: 2,
-            delete_count: 0,
-            new_content: "line 1.5\n".to_string(),
-        };
-        let actual = edit_lines_string(input, &args).unwrap();
-        let expected = "line 1\nline 1.5\nline 2\n";
-
-        assert_eq!(actual, expected);
-
-        // Insert 1 line
-
-        let input = "line 1\nline 2\n";
-        let args = EditLinesParams {
-            path: "".into(),
-            start_line: 1,
-            delete_count: 0,
-            new_content: "line 0.5\n".to_string(),
-        };
-        let actual = edit_lines_string(input, &args).unwrap();
-        let expected = "line 0.5\nline 1\nline 2\n";
-
-        assert_eq!(actual, expected);
-
-        // Insert 1 line
-
-        let input = "line 1\nline 2\n";
-        let args = EditLinesParams {
-            path: "".into(),
-            start_line: 3,
-            delete_count: 0,
-            new_content: "line 3\n".to_string(),
-        };
-        let actual = edit_lines_string(input, &args).unwrap();
-        let expected = "line 1\nline 2\nline 3\n";
-
-        assert_eq!(actual, expected);
     }
 
     #[test]
