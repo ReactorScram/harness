@@ -3,6 +3,7 @@
 set -euo pipefail
 
 shellcheck scripts/*bash
+uvx yamllint .github/workflows/*.yml .github/*.yml
 cargo fmt
 nice cargo clippy --all-targets
 nice cargo test
