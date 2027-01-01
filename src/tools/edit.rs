@@ -1,9 +1,9 @@
 use anyhow::{Context as _, Result, bail, ensure};
 
-/// A chunk of the output. `Old` borrows from the input file; `New` is synthesized.
+/// A chunk of the output. `Old` borrows from the input file; `New` is synthesized by the AI.
 #[derive(Debug, Clone, PartialEq)]
 enum ShaderChunk {
-    /// Original-file lines, 1-indexed, half-open
+    /// Selects lines `start..end` from the input.
     Old { start: u32, end: u32 },
     /// Purely synthesized content, split into lines on '\n'.
     New(String),
@@ -36,7 +36,7 @@ impl From<&str> for ShaderChunk {
 impl ShaderChunk {
     fn split_before(&self, line: u32) -> Result<(ShaderChunk, ShaderChunk)> {
         match self {
-            Self::New(_) => bail!("error_674131408"),
+            Self::New(_) => bail!("error_674131408 can't split chunks of new content"),
             Self::Old { start, end } => {
                 ensure!(line > start);
                 ensure!(line < end);
@@ -54,7 +54,7 @@ impl ShaderChunk {
 /// An edit operation as expressed by the LLM. Line numbers refer to the
 /// ORIGINAL file and never shift.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize, schemars::JsonSchema)]
-#[serde(tag = "type")]
+#[serde(tag = "type", deny_unknown_fields)]
 pub(crate) enum EditOp {
     /// Create the file if it does not exist. No-op otherwise.
     Touch,
@@ -64,7 +64,7 @@ pub(crate) enum EditOp {
     Prepend { content: String },
     /// Insert content before original line N. line=0 is allowed (before line 1).
     InsertBefore { line: u32, content: String },
-    /// Insert content after original line N. line must be 1..=N.
+    /// Insert content after original line N. line must be 0..=N.
     InsertAfter { line: u32, content: String },
     /// Delete original lines start_line..=end_line
     Delete { start_line: u32, end_line: u32 },
@@ -79,6 +79,7 @@ pub(crate) enum EditOp {
 }
 
 #[derive(Debug, Clone, serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct EditFileParams {
     path: String,
     ops: Vec<EditOp>,
@@ -165,7 +166,7 @@ impl ChunkList {
         let mut idx = None;
         for (i, start_line, end_line) in self.old_chunks() {
             if start_line > line {
-                bail!("error_422119440");
+                bail!("error_422119440 somehow overshot the needle");
             }
             if start_line == line {
                 // Already split
@@ -181,9 +182,12 @@ impl ChunkList {
             }
         }
         let Some(idx) = idx else {
-            bail!("error_314485401");
+            bail!("error_314485401 couldn't find which chunk to work with");
         };
-        let chunk = self.inner.try_remove(idx).context("error_540250987")?;
+        let chunk = self
+            .inner
+            .try_remove(idx)
+            .context("error_540250987 self.inner.try_remove failed")?;
         let (chunk_before, chunk_after) = chunk.split_before(line)?;
         self.inner.insert(idx, chunk_before);
         self.inner.insert(idx + 1, chunk_after);
@@ -212,6 +216,7 @@ impl ChunkList {
                 start_line,
                 end_line,
             } => {
+                ensure!(end_line >= start_line);
                 let idx = self.split_before(start_line)?;
                 let _idx = self.split_after(end_line)?;
                 self.inner.remove(idx);
@@ -395,8 +400,17 @@ mod tests {
     }
 
     #[test]
-    fn compile_insert_before_line_1() {
-        // line=0 allowed.
+    fn compile_insert_before() {
+        assert!(
+            compile_edit_file_ops(
+                [EditOp::InsertBefore {
+                    line: 0,
+                    content: "x".into()
+                }],
+                2
+            )
+            .is_err()
+        );
         assert_eq!(
             compile_edit_file_ops(
                 [EditOp::InsertBefore {
@@ -475,17 +489,22 @@ mod tests {
     #[test]
     fn compile_truncate() {
         assert_eq!(
-            compile_edit_file_ops([EditOp::Truncate { to_line: 2 }], 5).unwrap(),
-            [(1, 3).into()]
-        );
-    }
-
-    #[test]
-    fn compile_truncate_to_zero() {
-        assert_eq!(
-            compile_edit_file_ops([EditOp::Truncate { to_line: 0 }], 5).unwrap(),
+            compile_edit_file_ops([EditOp::Truncate { to_line: 0 }], 3).unwrap(),
             []
         );
+        assert_eq!(
+            compile_edit_file_ops([EditOp::Truncate { to_line: 1 }], 3).unwrap(),
+            [(1, 2).into()]
+        );
+        assert_eq!(
+            compile_edit_file_ops([EditOp::Truncate { to_line: 2 }], 3).unwrap(),
+            [(1, 3).into()]
+        );
+        assert_eq!(
+            compile_edit_file_ops([EditOp::Truncate { to_line: 3 }], 3).unwrap(),
+            [(1, 4).into()]
+        );
+        assert!(compile_edit_file_ops([EditOp::Truncate { to_line: 4 }], 3).is_err());
     }
 
     #[test]

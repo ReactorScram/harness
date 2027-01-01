@@ -229,11 +229,6 @@ pub(crate) fn read(args: &ReadParams) -> Result<ChatMessage> {
         Ok(ChatMessage::tool("Image".to_string()).add_image(Image::from_base64(b64)))
     } else {
         let (_path, s) = read_file(&args.path)?;
-        if args.end_line.saturating_sub(args.start_line) + 1 > 100 {
-            return Ok(ChatMessage::tool(
-                "[read_lines] Refused: requested too many lines. Use grep first, then read <= 100 lines.".into(),
-            ));
-        }
         let output = read_lines_string(args, &s)?;
         Ok(ChatMessage::tool(output))
     }
