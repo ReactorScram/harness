@@ -3,7 +3,6 @@
 use anyhow::{Context as _, Result};
 use std::cmp::{Ord as _, min};
 use std::io::Read as _;
-use std::os::unix::fs::MetadataExt;
 use strict_path::StrictPath;
 
 #[derive(serde::Deserialize, schemars::JsonSchema)]
@@ -40,7 +39,7 @@ fn entry_info(entry: &StrictPath, preview: bool) -> Result<String> {
         preview
     };
 
-    let size = entry.metadata().context("entry.metadata() failed")?.size();
+    let size = entry.metadata().context("entry.metadata() failed")?.len();
     let human_size = humansize::format_size(size, humansize::DECIMAL);
 
     if !preview {
