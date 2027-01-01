@@ -165,7 +165,7 @@ fn read_lines_string(args: &ReadParams, s: &str) -> Result<String> {
     let end = (args.end_line as usize)
         .saturating_sub(1)
         .min(lines.len() - 1);
-    let slice = &lines[start as usize..=end];
+    let slice = &lines[start..=end];
 
     let mut output = format!("# {}..={} of {} lines\n", start + 1, end + 1, lines.len());
 
@@ -175,7 +175,7 @@ fn read_lines_string(args: &ReadParams, s: &str) -> Result<String> {
         // Figure out the padding
         let width = end.to_string().len();
         for (i, line) in slice.iter().enumerate() {
-            output.push_str(&format!("{:>width$} | {}\n", start as usize + i + 1, line));
+            output.push_str(&format!("{:>width$} | {}\n", start + i + 1, line));
         }
     } else {
         for line in slice {
