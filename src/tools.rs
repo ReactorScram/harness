@@ -67,12 +67,14 @@ struct EditParams {
 }
 
 fn edit_lines(args: EditParams) -> Result<String> {
-    // FIXME: edit_lines should create the file if it doesn't exist.
+    // If the file doesn't exist and Touch is in ops, create it first.
+    let path: StrictPath = StrictPath::with_boundary(".")?.strict_join(&args.path)?;
+    if !path.exists() && args.ops.iter().any(|op| matches!(op, edit::Op::Touch)) {
+        path.write("")?;
+    }
+
     let (path, s) = read_file(&args.path)?;
-
     let output = edit::edit_string(&s, args.ops)?;
-
-    // FIXME: Use atomic rename trick
     path.write(output)?;
     Ok("Success".to_string())
 }
@@ -233,9 +235,8 @@ fn all_tools() -> BTreeMap<String, ToolInfo> {
     [
         info::<EditParams>(
             "edit_lines",
-            "Edit a text file using the sub-tools Append, Prepend, InsertBefore, InsertAfter, Delete, Replace, Truncate. Cannot create new files due to a known bug.",
+            "Edit a text file using the sub-tools Append, Prepend, InsertBefore, InsertAfter, Delete, Replace, Truncate. Use Touch to create the file if it does not exist.",
         ),
-        info::<FetchParams>("fetch", "Web fetch"),
         info::<GrepParams>("grep", "Searches a single file using regexes. Try 'fn |mod' for `.rs` files. Use grep before read_lines"),
         info::<ls::Params>("ls", "List dir entries"),
         info::<ReadParams>("read_lines", "Reads a file and reports total line count. This can read images up to 4 MiB. For text files, use grep first."),
@@ -358,7 +359,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(output.content, "# 1..=1 of 30 lines\n1 | [package]\n");
+        assert_eq!(output.content, "# 1..=1 of 33 lines\n1 | [package]\n");
     }
 
     #[test]
@@ -379,5 +380,39 @@ mod tests {
         let expected = std::fs::read(path).unwrap();
         let (_, actual) = read_bytes_limited(path, 65_536).unwrap();
         assert_eq!(actual, expected);
+    }
+}
+
+#[cfg(test)]
+mod touch_tests {
+    use super::*;
+
+    #[test]
+    fn test_touch_creates_new_file() {
+        // Place temp dir under untracked/ so it's within the project boundary
+        let tmp_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("untracked/test");
+        let _ = std::fs::remove_dir_all(&tmp_root); // clean from prior run
+        std::fs::create_dir_all(&tmp_root).unwrap();
+        let tmp = tempfile::tempdir_in(&tmp_root).unwrap();
+
+        let path_str = tmp.path().join("touch_test.txt");
+        let path_str = path_str.to_str().unwrap().to_string();
+
+        assert!(!std::path::Path::new(&path_str).exists());
+
+        let args = EditParams {
+            path: path_str.clone(),
+            ops: vec![edit::Op::Touch],
+        };
+        let result = edit_lines(args);
+        assert!(
+            result.is_ok(),
+            "edit_lines with Touch should succeed: {:?}",
+            result
+        );
+        assert!(
+            std::path::Path::new(&path_str).exists(),
+            "Touch should create the file"
+        );
     }
 }

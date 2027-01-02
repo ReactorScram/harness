@@ -28,3 +28,6 @@ tokio-stream = "0.1.19"
 opt-level = "s"
 codegen-units = 1
 lto = true
+
+[dev-dependencies]
+tempfile = "3.27.0"

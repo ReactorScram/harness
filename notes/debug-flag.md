@@ -40,3 +40,57 @@ Regardless of root cause, a debug capture flag is worth having to confirm this a
 - Catches any real harness/schema bugs that might also exist
 - Makes the "non-deterministic" pattern greppable and analyzable after the fact
 - Minimal overhead: only writes on failure, not on success
+
+
+---
+
+## Implementation plan
+
+Based on codebase review, here's how to wire this up:
+
+### 1. New module: `src/debug_log.rs`
+
+A small module with:
+- A `DebugLog` struct that holds an optional session ID (e.g. generated from a random prefix or timestamp)
+- A `log_failure(&self, tool: &str, input: &serde_json::Value, error: &str, attempt: u32)` method
+- Writes one JSON line per failure to `.debug/tool-calls.jsonl` (creates dir if needed)
+- Uses `jiff` (already in Cargo.toml) for ISO 8601 UTC timestamps
+- Uses `serde_json` to serialize the entry
+- No-ops gracefully if the file can't be created
+
+### 2. CLI flag in `src/main.rs`
+
+- Add `#[arg(long)] debug: bool` to `RunCli`
+- Also check env var `HARNESS_DEBUG` (e.g. `std::env::var("HARNESS_DEBUG").is_ok_and(|v| v == "1")`)
+- If enabled, construct a `DebugLog` and pass it into `ToolSpace`
+
+### 3. Hook in `src/tools.rs`
+
+- Add a `debug_log: Option<DebugLog>` field to `ToolSpace`
+- In `handle_call` (line 312), after `dispatch_tool` returns:
+  - If it's an `Err`, call `self.debug_log.log_failure(name, &args, &e.to_string(), attempt)`
+  - `attempt` can be tracked with an `AtomicU32` counter on `ToolSpace`
+- The raw `args: serde_json::Value` is already available at the call site (line 315)
+
+### 4. Output format
+
+Each line in `.debug/tool-calls.jsonl`:
+```json
+{"ts":"2025-01-15T12:00:00Z","tool":"edit_lines","input":{...},"error":"unknown field `path`, expected `content`","attempt":1,"session":"abc123"}
+```
+
+### 5. Files to create/modify
+
+| File | Action |
+|------|--------|
+| `src/debug_log.rs` | **Create** — new module |
+| `src/main.rs` | Modify — add `mod debug_log;`, add `--debug` flag, wire into `ToolSpace` |
+| `src/tools.rs` | Modify — add `DebugLog` field to `ToolSpace`, log in `handle_call` |
+| `.gitignore` | Add `.debug/` |
+
+### 6. Dependencies
+
+No new crates needed. Already have:
+- `jiff` — timestamps
+- `serde_json` — serialization
+- `anyhow` — error handling
