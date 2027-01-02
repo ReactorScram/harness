@@ -5,8 +5,6 @@ use anyhow::{Context as _, Result, bail, ensure};
 #[derive(Debug, Clone, PartialEq, serde::Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", deny_unknown_fields)]
 pub(crate) enum Op {
-    /// Create the file if it does not exist. No-op otherwise.
-    Touch,
     /// Append content after EOF.
     Append { content: String },
     /// Insert content before line 1.
@@ -168,7 +166,6 @@ impl ChunkList {
 
     fn apply(&mut self, op: Op) -> Result<()> {
         match op {
-            Op::Touch => {}
             Op::Append { content } => self.inner.push(content.into()),
             Op::Prepend { content } => self.inner.insert(0, content.into()),
             Op::InsertBefore { line, content } => {
@@ -463,12 +460,6 @@ mod tests {
             [(1, 4).into()]
         );
         assert!(compile([Op::Truncate { to_line: 4 }], 3).is_err());
-    }
-
-    #[test]
-    fn compile_touch_alone_on_existing_file_is_noop() {
-        // Touch is handled by the caller; compile should ignore it.
-        assert_eq!(compile([Op::Touch], 3).unwrap(), [(1, 4).into()]);
     }
 
     #[test]

@@ -67,9 +67,16 @@ struct EditParams {
 }
 
 fn edit_lines(args: EditParams) -> Result<String> {
-    // If the file doesn't exist and Touch is in ops, create it first.
+    // Auto-create the file for ops that make sense on a nonexistent file.
     let path: StrictPath = StrictPath::with_boundary(".")?.strict_join(&args.path)?;
-    if !path.exists() && args.ops.iter().any(|op| matches!(op, edit::Op::Touch)) {
+    if !path.exists()
+        && args.ops.iter().any(|op| {
+            matches!(
+                op,
+                edit::Op::Append { .. } | edit::Op::Prepend { .. } | edit::Op::Truncate { .. }
+            )
+        })
+    {
         path.write("")?;
     }
 
@@ -235,7 +242,7 @@ fn all_tools() -> BTreeMap<String, ToolInfo> {
     [
         info::<EditParams>(
             "edit_lines",
-            "Edit a text file using the sub-tools Append, Prepend, InsertBefore, InsertAfter, Delete, Replace, Truncate. Use Touch to create the file if it does not exist.",
+            "Edit a text file using the sub-tools Append, Prepend, InsertBefore, InsertAfter, Delete, ReplaceRange, Truncate. Append, Prepend, and Truncate auto-create the file if it does not exist. ReplaceRange fails on nonexistent files.",
         ),
         info::<GrepParams>("grep", "Searches a single file using regexes. Try 'fn |mod' for `.rs` files. Use grep before read_lines"),
         info::<ls::Params>("ls", "List dir entries"),
@@ -402,17 +409,19 @@ mod touch_tests {
 
         let args = EditParams {
             path: path_str.clone(),
-            ops: vec![edit::Op::Touch],
+            ops: vec![edit::Op::Append {
+                content: "hello\n".into(),
+            }],
         };
         let result = edit_lines(args);
         assert!(
             result.is_ok(),
-            "edit_lines with Touch should succeed: {:?}",
+            "edit_lines with Append should create file: {:?}",
             result
         );
         assert!(
             std::path::Path::new(&path_str).exists(),
-            "Touch should create the file"
+            "Append should auto-create the file"
         );
     }
 }

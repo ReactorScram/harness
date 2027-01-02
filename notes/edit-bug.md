@@ -1,4 +1,4 @@
-# The `edit_lines` issue
+# The `edit_lines` schema issue (blocked on debug-flag)
 
 **Symptom:** `edit_lines` intermittently rejects a call with:
 
